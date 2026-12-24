@@ -102,7 +102,8 @@ const texts = {
     dockRate: 'Bewerten',
     dockReports: 'Verlauf',
     ratingLocationLabel: 'Du bewertest',
-    ratingLocationUnset: 'Noch keinen Ort gewählt',
+    ratingLocationUnset: 'Tippen nutzt deinen Standort',
+    response: 'Polizei-/Feuerwehreinsatz',
     ratingLocationGps: 'Deinen aktuellen Standort',
     ratingLocationMap: 'Den auf der Karte gewählten Ort',
     ratingLocationSearch: 'Das gewählte Suchergebnis',
@@ -350,7 +351,8 @@ const texts = {
     dockRate: 'Rate',
     dockReports: 'History',
     ratingLocationLabel: 'You are rating',
-    ratingLocationUnset: 'No place selected yet',
+    ratingLocationUnset: 'Tap to use your location',
+    response: 'Police / fire response',
     ratingLocationGps: 'Your current location',
     ratingLocationMap: 'The place selected on the map',
     ratingLocationSearch: 'The selected search result',
@@ -839,14 +841,28 @@ function stampForeground(score) {
 
 function cellsForCurrentZoom(cells) {
   const zoom = map.getZoom();
-  if (zoom >= 14) return cells.map((cell) => ({ ...cell, sourceCells: [cell], isCluster: false }));
+  if (zoom >= 16) return cells.map((cell) => ({ ...cell, sourceCells: [cell], isCluster: false }));
   const binSize = zoom <= 9 ? 74 : zoom <= 11 ? 62 : 52;
   const buckets = new Map();
   cells.forEach((cell) => {
     const point = map.project([cell.lat, cell.lng], zoom);
-    const key = `${Math.floor(point.x / binSize)}:${Math.floor(point.y / binSize)}`;
+    const col = Math.floor(point.x / binSize), row = Math.floor(point.y / binSize);
+    let key = `${col}:${row}`;
+    // At street level also catch neighbours on opposite sides of a grid line.
+    if (zoom >= 14) {
+      nearby: for (let x=col-1; x<=col+1; x++) {
+        for (let y=row-1; y<=row+1; y++) {
+          const other = buckets.get(`${x}:${y}`);
+          if (other && Math.abs(other.point.x-point.x)<50 && Math.abs(other.point.y-point.y)<56) {
+            key = `${x}:${y}`;
+            break nearby;
+          }
+        }
+      }
+    }
     const bucket = buckets.get(key) || { weightedScore: 0, count: 0, lat: 0, lng: 0, scoreCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, sourceCells: [], lastReportAt: cell.lastReportAt };
     const count = Math.max(1, Number(cell.count) || 1);
+    bucket.point ||= point;
     bucket.weightedScore += Number(cell.averageScore) * count;
     bucket.count += count;
     bucket.lat += Number(cell.lat) * count;
@@ -874,11 +890,12 @@ function cellsForCurrentZoom(cells) {
 }
 
 function ratingStampIcon(cell, displayScore) {
+  const pin = map.getZoom() >= 15 && !cell.isCluster;
   const size = [48, 44];
   const label = `${t('mapPopupAverage')}: ${displayScore} ${state.language === 'de' ? 'von 5 Sternen' : 'out of 5 stars'}; ${t('mapPopupReports')}: ${cell.count}; ${state.language === 'de' ? 'subjektiver Community-Eindruck, zusammengefasste Region' : 'subjective community impression, aggregated area'}`;
   return iconHtml(
     AppInk.label({ value: displayScore, count: cell.count, isPrivate: cell.count < 3, language: state.language, title: label }),
-    'ink-region-marker', size, [size[0] / 2, size[1] / 2]
+    pin ? 'ink-region-marker area-pin' : 'ink-region-marker', size, [24, pin ? 54 : 22]
   );
 }
 
@@ -891,7 +908,7 @@ function privatePendingRatingIcon(entry) {
     : `Your rating is saved · ${waitingFor} until visible`;
   return iconHtml(
     AppInk.label({ value: displayScore, isPrivate: true, language: state.language, title }),
-    'ink-private-marker', size, [size[0] / 2, size[1] / 2]
+    map.getZoom() >= 15 ? 'ink-private-marker area-pin' : 'ink-private-marker', size, [24, map.getZoom() >= 15 ? 54 : 22]
   );
 }
 
@@ -954,7 +971,7 @@ function renderPrivatePendingRatings(data) {
     }
   });
   entries.forEach((entry) => {
-    const signature = JSON.stringify([entry, state.language]);
+    const signature = JSON.stringify([entry, state.language, map.getZoom() >= 15]);
     const cached = pendingRatingMarkers.get(entry.cellId);
     if (cached?.signature === signature) return;
     const waitingFor = Math.max(0, Number(entry.minimumRatings || 3) - Number(entry.currentRatings || 0));
@@ -1951,9 +1968,9 @@ function renderRatingButtons() {
     button.className = `score-button score-${score}`;
     button.dataset.label = t(`scores.${score}`);
     button.dataset.score = score;
-    button.disabled = !hasPlace || state.savingRating || (state.ratingLocks[score] || 0) > Date.now();
+    button.disabled = state.savingRating || (state.ratingLocks[score] || 0) > Date.now();
     button.setAttribute('aria-disabled', String(button.disabled));
-    if (!hasPlace) button.title = t('ratingNeedsPlace');
+    if (!hasPlace) button.title = t('ratingLocationUnset');
     const unit = state.language === 'en' ? (stars === 1 ? 'star' : 'stars') : (stars === 1 ? 'Stern' : 'Sterne');
     button.setAttribute('aria-label', `${t('quickRate')}: ${stars} ${unit} – ${t(`scores.${score}`)}`);
     button.innerHTML = `${moodFace(score)}<span class="score-stars" aria-hidden="true">${stars}★</span><span class="score-choice-label">${escapeHtml(t(`scores.${score}`))}</span>`;
@@ -1970,7 +1987,7 @@ function setRatingButtonLocked(score, locked) {
   const button = ratingButtonForScore(score);
   if (!button) return;
   button.classList.toggle('is-sending', locked);
-  button.disabled = locked || state.savingRating || !state.userPos;
+  button.disabled = locked || state.savingRating;
   button.setAttribute('aria-disabled', String(button.disabled));
 }
 
@@ -2797,6 +2814,13 @@ function renderWeather(reports=LocalOrientation.activeWarnings(warningFeed,Date.
 }
 
 const warningLayer = L.layerGroup().addTo(map);
+let ownBeacons = [];
+function addBeacon(point, label, pending = false) {
+  const svg = '<svg aria-hidden="true" viewBox="0 0 32 32"><path fill="#fff" d="M7 23l2-12a7 7 0 0114 0l2 12z"/><path fill="#2261c4" d="M10 21l2-10a4 4 0 018 0l2 10z"/><path stroke="white" stroke-width="3" stroke-linecap="round" d="M6 24h20m-11-8 1-5"/></svg>';
+  L.marker([point.lat,point.lng], {title:label,zIndexOffset:1600,
+    icon:iconHtml(svg, pending?'blue-beacon pending':'blue-beacon',[40,40],[20,20])
+  }).addTo(warningLayer).bindPopup(escapeHtml(label));
+}
 const historyLayer = L.layerGroup().addTo(map);
 const historyPanel = document.getElementById('incidentHistory');
 let historySignature = '';
@@ -2921,6 +2945,11 @@ function renderOrientation() {
   renderWeather(active || []);
   const warnings = previewPoint ? [previewPoint] : (active || []).filter(p=>near(p)||map.getBounds().contains([p.lat,p.lng]));
   warningLayer.clearLayers();
+  ownBeacons = ownBeacons.filter(p => p.expires > Date.now() &&
+    !warnings.some(w => w.category==='response' && distanceMeters(w.lat,w.lng,p.lat,p.lng)<150));
+  if (map.getZoom() >= 15) {
+    for (const p of ownBeacons) addBeacon(p, t('response') + (en?' · Only you · Pending review':' · Nur du · Noch ungeprüft'),true);
+  }
   summary.classList.toggle('hidden', !warnings.length);
   if (!warnings.length) { summary.replaceChildren(); return; }
   const wide = map.getZoom() <= 13;
@@ -2942,7 +2971,9 @@ function renderOrientation() {
     const direction = angle === null ? '' : ' · ' + LocalOrientation.direction(angle,en) + ' · ' +
       (metres < 1000 ? Math.round(metres/10)*10+' m' : (metres/1000).toLocaleString(en?'en':'de',{maximumFractionDigits:1})+' km');
     const size = (wide ? 52 : 38) + 4*level;
-    if (p.preliminary) {
+    if (p.category === 'response') {
+      if (map.getZoom() >= 15) addBeacon(p,label);
+    } else if (p.preliminary) {
       L.circle([p.lat,p.lng],{radius:500,color:'#a35a00',dashArray:'5 6',fillOpacity:.12,interactive:false})
         .addTo(warningLayer).bindPopup(escapeHtml(label));
       L.marker([p.lat,p.lng],{title:label,zIndexOffset:1900,icon:iconHtml('<b>?</b>','warning-pin preliminary',[40,40],[20,20])})
@@ -3007,6 +3038,7 @@ if (IS_PUBLIC_APP) {
     weather:'M6 15a5 5 0 0 1 0-10 7 7 0 0 1 13 3 4 4 0 0 1-1 8M9 14l-2 5m7-5-3 8',
     obstruction:'M3 8h18v7H3zM6 15v5m12-5v5M5 15l4-7m1 7 4-7m1 7 4-7',
     other:'M4 12h1m6 0h1m6 0h1',
+    response:'M4 20h16v-3H4zM6 17l1-7a5 5 0 0 1 10 0l1 7M12 1v2M3 5l2 2m16-2-2 2',
     emergency:'M12 3 1 21h22ZM12 10v4m0 3v.3'
   };
   for(const [category,path] of Object.entries(icons)){
@@ -3035,7 +3067,9 @@ if (IS_PUBLIC_APP) {
     publication.classList.toggle('urgent',urgent);
     publication.textContent=!category?'':urgent
       ?localText('Sofort als ungeprüfter Hinweis sichtbar: ungefährer Bereich und Uhrzeit, bis zu 1 Stunde.','Immediately visible as unverified: approximate area and time, up to 1 hour.')
-      :localText('Erst nach Prüfung sichtbar.','Visible only after review.');
+      :category==='response'
+        ?localText('Blaulicht ab Nahansicht: zuerst nur für dich, öffentlich erst nach Prüfung.','Zoom in for a blue beacon. Only you see it until review.')
+        :localText('Erst nach Prüfung sichtbar.','Visible only after review.');
     feedback.textContent=!incidentPosition?localText('Bitte Ort festlegen.','Choose a location.')
       :!category?localText('Bitte Ereignis auswählen.','Choose an incident.')
       :!form.elements.witnessed.checked?localText('Bitte eigene Beobachtung bestätigen.','Confirm that you witnessed this.'):'';
@@ -3163,6 +3197,12 @@ if (IS_PUBLIC_APP) {
     send.textContent=en?'Sending…':'Wird gesendet…';
     try {
       const response=await api(appEndpoint('/incident'),{method:'POST',body});
+      if (form.elements.category.value==='response') {
+        ownBeacons.push({...incidentPosition,expires:Date.now()+7200000});
+        setTimeout(renderOrientation,7200001);
+        map.setView([incidentPosition.lat,incidentPosition.lng],Math.max(map.getZoom(),15),{animate:false});
+        renderOrientation();
+      }
       dialog.close();
       void refreshWarnings();
       result.textContent = response.preliminary ? (en?'Submitted. May appear as unverified.':'Gesendet. Kann als ungeprüfter Hinweis erscheinen.') : en?'Pending review. Not published.':'Zur Prüfung gespeichert. Noch nicht veröffentlicht.';
@@ -3463,23 +3503,31 @@ async function submitRating(score) {
   if (state.savingRating) return;
   debugLog(`Bewertung ${score} gedrückt`);
   if (!lockRatingScore(score)) return;
-  if (!state.userPos) {
-    debugLog(`Bewertung ${score}: Standort fehlt, frage Standort an`);
-    const position = await ensureUserPosition();
-    if (!position) {
-      unlockRatingScore(score);
-      debugLog(`Bewertung ${score}: kein Standort erhalten`);
-      showStatus(t('selectLocationFirst'));
-      return;
-    }
-  }
-  const ratingPosition = { ...state.userPos };
   state.savingRating = true;
   ratingButtons.querySelectorAll('button').forEach(button => { button.disabled = true; button.setAttribute('aria-disabled', 'true'); });
   ratingCardElement.setAttribute('aria-busy', 'true');
-  showStatus(t('ratingSending'));
   let confirmed = false;
   try {
+    if (!state.userPos || (state.locationSource==='gps' && gpsUncertainty>175)) {
+      const intent = ++state.searchRequestId;
+      showStatus(t('locating'));
+      const coords = await new Promise(resolve => {
+        if (!navigator.geolocation || !window.isSecureContext) return resolve(null);
+        navigator.geolocation.getCurrentPosition(p=>resolve(p.coords),()=>resolve(null),GEOLOCATION_OPTIONS);
+      });
+      if (intent !== state.searchRequestId || !coords || !(coords.accuracy <= 175)) {
+        unlockRatingScore(score);
+        showStatus(intent !== state.searchRequestId ? t('ratingNeedsPlace') : state.language==='en'
+          ? 'No precise location. Search or tap the map, then rate again.'
+          : 'Kein genauer Standort. Ort suchen oder auf die Karte tippen, dann erneut bewerten.');
+        return;
+      }
+      gpsUncertainty = coords.accuracy;
+      setUserPosition(coords.latitude,coords.longitude,false,false,true,'gps');
+      centerOnUser(coords.latitude,coords.longitude);
+    }
+    const ratingPosition = { ...state.userPos };
+    showStatus(t('ratingSending'));
     debugLog(`Bewertung ${score}: sende an Server`);
     const result = await api(appEndpoint('/rate'), {
       method: 'POST',
@@ -3526,7 +3574,7 @@ async function submitRating(score) {
     state.savingRating = false;
     ratingCardElement.setAttribute('aria-busy', 'false');
     ratingButtons.querySelectorAll('button').forEach(button => {
-      button.disabled = !state.userPos || (state.ratingLocks[button.dataset.score] || 0) > Date.now();
+      button.disabled = (state.ratingLocks[button.dataset.score] || 0) > Date.now();
       button.setAttribute('aria-disabled', String(button.disabled));
     });
   }
@@ -4052,13 +4100,13 @@ document.querySelectorAll('[data-scroll-target]').forEach((button) => {
     if (button.dataset.scrollTarget==='incidentHistory') historyPanel.open=true;
     const ratingJourney = button.dataset.scrollTarget === 'ratingCard';
     const target = ratingJourney
-      ? (state.userPos ? document.getElementById('ratingLocation') : locateBtn)
+      ? document.getElementById('ratingLocation')
       : button.dataset.scrollTarget === 'mapSection'
         ? document.getElementById('overview')
         : document.getElementById(button.dataset.scrollTarget);
     if (target) target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
     if (ratingJourney) {
-      const focusTarget = state.userPos ? ratingButtons.querySelector('button:not(:disabled)') : locateBtn;
+      const focusTarget = ratingButtons.querySelector('button:not(:disabled)') || locateBtn;
       focusTarget?.focus({ preventScroll: true });
     }
   });
@@ -4117,6 +4165,7 @@ if (guidanceSearchToggle && guidanceSearchMenu) {
 }
 
 async function bootstrap() {
+  updateRatingLocation();
   refreshMapSize();
   showConsentBanner();
   updateOfflineNotice();

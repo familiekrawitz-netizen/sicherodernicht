@@ -25,7 +25,7 @@ async function run(action) {
     byId('message').textContent = error.message;
   } finally { buttons.forEach(b => b.disabled = false); }
 }
-const labels = {accident:'Unfall',fire:'Brand',obstruction:'Blockierter Weg',other:'Sonstiges Ereignis',emergency:'Schwere Gefahrenlage',outage:'Stromausfall'};
+const labels = {accident:'Unfall',fire:'Brand',obstruction:'Blockierter Weg',other:'Sonstiges Ereignis',emergency:'Schwere Gefahrenlage',outage:'Stromausfall',response:'Polizei-/Feuerwehreinsatz',weather:'Unwetter'};
 function render({moderationReports}) {
   if (!session) return;
   const reports = byId('reports');

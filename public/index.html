@@ -38,6 +38,36 @@
       <main class="layout">
         <section class="primary-column">
           <section class="hero-card glass">
+            <div id="ratingLocation" class="rating-location" role="status" aria-live="polite">
+              <span class="rating-location-icon" aria-hidden="true">⌖</span>
+              <span>
+                <small data-i18n="ratingLocationLabel">Du bewertest</small>
+                <strong id="ratingLocationText" data-i18n="ratingLocationUnset">Noch keinen Ort gewählt</strong>
+              </span>
+              <button class="rating-location-action" type="button" data-scroll-target="mapSection" data-i18n="chooseOnMap">Ort wählen</button>
+            </div>
+            <p id="ratingAvailability" class="rating-availability" aria-live="polite"></p>
+
+            <div id="ratingCard" class="rating-card">
+              <div class="rating-header">
+                <div>
+                  <h2 class="rating-question" data-i18n="ratingQuestion">Wie fühlt es sich hier an?</h2>
+                  <div class="rating-tools">
+                    <button id="funToggle" class="fun-invite" type="button" aria-expanded="false">
+                      <span class="fun-invite-icon" aria-hidden="true">✦</span>
+                      <span class="fun-invite-copy">
+                        <span class="fun-invite-title" data-i18n="funMode">Spaß gehabt?</span>
+                        <span class="fun-invite-sub" data-i18n="funModeHint">Fun-Bewertungen öffnen</span>
+                      </span>
+                      <span class="fun-invite-arrow" aria-hidden="true">⌄</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div id="ratingButtons" class="rating-buttons"></div>
+              <p id="submitStatus" class="status-line" role="status" aria-live="polite" aria-atomic="true"></p>
+              <div id="funButtons" class="fun-buttons hidden"></div>
+            </div>
             <form id="searchForm" class="search-form" role="search">
               <label class="visually-hidden" for="searchInput">Ort oder Adresse suchen</label>
               <input id="searchInput" type="search" required maxlength="160" enterkeyhint="search" autocomplete="off" spellcheck="false" aria-label="Ort oder Adresse suchen" />
@@ -97,10 +127,6 @@
               <div id="weatherItems"></div>
               <div id="sourceDemo" class="hidden"></div>
             </section>
-            <div class="map-section-heading">
-              <h2 data-i18n="communityMapTitle">Bewertungen im Zeitraum</h2>
-              <div id="viewSwitcher" class="view-switcher" aria-label="Zeitraum"></div>
-            </div>
             <section id="mapSection" class="map-panel compact-map">
               <div id="alertStrip" class="alert-strip hidden"></div>
               <div id="demoNotice" class="demo-notice hidden" role="status">
@@ -115,6 +141,10 @@
               <div id="map" role="region" aria-label="Karte mit bewerteten Regionen. Stempel zeigen Durchschnittswert und Anzahl der Bewertungen."></div>
             </section>
 
+            <div class="map-section-heading">
+              <h2 data-i18n="communityMapTitle">Bewertungen im Zeitraum</h2>
+              <div id="viewSwitcher" class="view-switcher" aria-label="Zeitraum"></div>
+            </div>
             <div class="map-next">
               <span data-i18n="mapInstruction">Tippe auf die Karte, um einen Ort zu wählen.</span>
               <button id="mapRate" type="button" class="hidden" data-scroll-target="ratingCard" data-i18n="rateHere">Hier bewerten</button>
@@ -174,35 +204,7 @@
             <p id="debugStatus" class="debug-status hidden">Diagnose bereit</p>
           </section>
           <section class="hero-card glass contribute">
-            <div id="ratingLocation" class="rating-location" role="status" aria-live="polite">
-              <span class="rating-location-icon" aria-hidden="true">⌖</span>
-              <span>
-                <small data-i18n="ratingLocationLabel">Du bewertest</small>
-                <strong id="ratingLocationText" data-i18n="ratingLocationUnset">Noch keinen Ort gewählt</strong>
-              </span>
-              <button class="rating-location-action" type="button" data-scroll-target="mapSection" data-i18n="chooseOnMap">Ort wählen</button>
-            </div>
-            <p id="ratingAvailability" class="rating-availability" aria-live="polite"></p>
-
-            <div id="ratingCard" class="rating-card">
-              <div class="rating-header">
-                <div>
-                  <h2 class="rating-question" data-i18n="ratingQuestion">Wie fühlt es sich hier an?</h2>
-                  <div class="rating-tools">
-                    <button id="funToggle" class="fun-invite" type="button" aria-expanded="false">
-                      <span class="fun-invite-icon" aria-hidden="true">✦</span>
-                      <span class="fun-invite-copy">
-                        <span class="fun-invite-title" data-i18n="funMode">Spaß gehabt?</span>
-                        <span class="fun-invite-sub" data-i18n="funModeHint">Fun-Bewertungen öffnen</span>
-                      </span>
-                      <span class="fun-invite-arrow" aria-hidden="true">⌄</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <div id="ratingButtons" class="rating-buttons"></div>
-              <p id="submitStatus" class="status-line" role="status" aria-live="polite" aria-atomic="true"></p>
-              <div id="funButtons" class="fun-buttons hidden"></div>
+            <div class="rating-extras">
               <div class="rating-trust-chips" aria-label="Hinweise zur Bewertung">
                 <span data-i18n="trustRegion">Region · ca. 175 m</span>
                 <span data-i18n="trustThreshold">Öffentlich ab 3</span>

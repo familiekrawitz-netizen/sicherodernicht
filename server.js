@@ -59,7 +59,8 @@ INCIDENT_TYPES.set('outage','Stromausfall');
 INCIDENT_TYPES.set('emergency','Schwere Gefahrenlage');
 const readWeather = require('./lib/weather').weatherService();
 INCIDENT_TYPES.set('weather','Unwetter');
-const incidentHours = {accident:2, obstruction:2, other:2, fire:4, emergency:6, outage:12, weather:2};
+INCIDENT_TYPES.set('response','Polizei-/Feuerwehreinsatz');
+const incidentHours = {accident:2, obstruction:2, other:2, fire:4, emergency:6, outage:12, weather:2, response:2};
 function incidentExpiry(report) {
   // Previously issued reports keep their original deadline.
   return Date.parse(report.expiresAt || '') || Date.parse(report.createdAt) + 1800000;
