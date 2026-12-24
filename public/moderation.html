@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Hinweise prüfen · sicherodernicht</title>
+  <link rel="stylesheet" href="/moderation.css">
+  <script defer src="/requests.js"></script>
+  <script defer src="/moderation.js"></script>
+</head>
+<body>
+  <main>
+    <a href="/">Zur Karte</a>
+    <h1>Ereignisse prüfen</h1>
+    <form id="login">
+      <label>Admin-Code<input name="code" required autocomplete="username"></label>
+      <label>Admin-PIN<input name="pin" type="password" required autocomplete="current-password"></label>
+      <button>Anmelden</button>
+    </form>
+    <div id="actions" hidden>
+      <button id="refresh">Aktualisieren</button>
+      <button id="logout">Abmelden</button>
+      <p>Ort und Ereignis unabhängig bestätigen. Nur aktuelle Hinweise freigeben. Gleiche Kategorien unter 200 m Abstand werden bei Freigabe zusammengeführt. Rücknahme beendet die gesamte Warnung. Liste manuell aktualisieren.</p>
+    </div>
+    <p id="message" role="status"></p>
+    <section id="reports"></section>
+  </main>
+</body>
+</html>

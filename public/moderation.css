@@ -1,0 +1,11 @@
+body { background:#f3f7f5; color:#183e36; font:1rem/1.5 system-ui,sans-serif; }
+main { margin:5vh auto; width:min(92%,660px); }
+form,article { background:white; padding:20px; border-radius:20px; margin-bottom:16px; }
+a { color:#165e50; }
+button,input { font:inherit; border-radius:12px; padding:10px 14px; border:1px solid #accac1; }
+button { cursor:pointer; color:white; background:#166153; margin:6px 6px 6px 0; }
+button:disabled { background:#516761; opacity:.65; cursor:default; }
+label { display:block; margin-bottom:12px; }
+form input { display:block; width:100%; box-sizing:border-box; }
+input[type=checkbox] { width:20px; height:20px; vertical-align:middle; }
+h2 { font-size:1.15rem; margin:0; }

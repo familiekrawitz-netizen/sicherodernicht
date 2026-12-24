@@ -1,4 +1,13 @@
 const CONSENT_KEY = 'sicherodernicht-consent-v1';
+const AUDIENCE_KEY = 'sicherodernicht-audience';
+const AUDIENCE_NUDGE_DISMISSED_KEY = 'sicherodernicht-audience-nudge-dismissed';
+const AUDIENCE_CHOSEN_KEY = 'sicherodernicht-audience-chosen';
+const IS_PUBLIC_APP = document.body.dataset.appMode === 'public';
+const API_PREFIX = IS_PUBLIC_APP ? '/api/public' : '/api';
+
+function appEndpoint(path) {
+  return `${API_PREFIX}${path}`;
+}
 
 function storedConsent() {
   try {
@@ -19,6 +28,9 @@ function cleanupComfortStorage() {
   localStorage.removeItem('sicherodernicht-login-code');
   localStorage.removeItem('sicherodernicht-login-pin');
   localStorage.removeItem('sicherodernicht-design-mode');
+  localStorage.removeItem(AUDIENCE_KEY);
+  localStorage.removeItem(AUDIENCE_NUDGE_DISMISSED_KEY);
+  localStorage.removeItem(AUDIENCE_CHOSEN_KEY);
 }
 
 function rememberComfortValue(key, value) {
@@ -32,7 +44,13 @@ const state = {
   userPos: null,
   token: sessionStorage.getItem('sicherodernicht-token') || '',
   user: null,
-  currentView: 'year',
+  currentView: 'week',
+  locationSource: '',
+  locationLabel: '',
+  demoMode: false,
+  savingRating: false,
+  mapRequestId: 0,
+  mapUnavailable: false,
   emergencyMode: false,
   funMode: false,
   mapData: null,
@@ -40,11 +58,15 @@ const state = {
   companyMembers: [],
   companyAlerts: [],
   searchResults: [],
+  searchRequestId: 0,
   cellCircles: [],
+  stampedCellId: '',
+  privatePendingRatings: [],
   followUser: false,
   pendingFunPos: null,
   tickerItems: [],
   legendFilter: null,
+  guidanceTarget: '',
   currentAlertIndex: -1,
   companyDangerView: false,
   ratingLocks: {},
@@ -56,13 +78,64 @@ const texts = {
   de: {
     defaultView: 'Standard: dieses Jahr',
     brandClaim: 'Sicher unterwegs. Schöne Orte teilen.',
-    heroTitle: 'Bin ich hier sicher? Wo ist es schön? Sag es mir!',
+    heroTitle: 'Wie funktioniert es?',
+    ratingQuestion: 'Wie fühlt es sich hier an?',
+    funQuestion: 'Was war hier besonders?',
+    communityMapTitle: 'Bewertungen im Zeitraum',
+    trustRegion: 'Region · ca. 175 m',
+    trustThreshold: 'Öffentlich ab 3',
+    trustSubjective: 'Subjektiver Eindruck',
+    ratingPrivacyDetail: 'Öffentlich erscheinen nur zusammengefasste Regionen mit mindestens drei unabhängigen Bewertungen. Dein grauer Stempel ist vorher nur für dich sichtbar. Die Werte sind subjektiv und keine Sicherheitsgarantie.',
+    journeySummary: 'Ort wählen → Eindruck bewerten → anonym beitragen',
     heroCopy: 'Teile mit anderen, wie Du dich an einem bestimmten Ort gefühlt hast und wo Du viel Spaß hattest. Die Karte zeigt Dir, wie andere Menschen die Umgebung bewerten, ohne bestimmte Geschäfte oder Personen herauszustellen.',
     locateMe: 'Mein Standort',
     locateActionHint: 'freigeben · zentrieren · anzeigen',
-    locationDisclosureDefault: 'Standort wird erst nach deinem Tippen abgefragt. Er wird zum Zentrieren, Anzeigen und Bewerten deiner Umgebung genutzt.',
-    locationDisclosureCompany: 'Firmenmodus: Wenn „Meinen Standort teilen“ aktiv ist, wird dein gerundeter Standort an den Server gesendet und Teammitgliedern deiner Firma angezeigt. Du kannst das Teilen jederzeit ausschalten.',
+    locationActionPending: 'Browser-Freigabe abwarten',
+    locationDisclosureCompact: 'Standort mit Freigabe · Datenschutz',
+    details: 'Details',
+    locationDisclosureDefault: 'Bei bestehender Browserfreigabe wird dein Standort beim Öffnen einmal abgefragt. Sonst tippe auf „Mein Standort“. Widerruf in den Browsereinstellungen. Beim Start wird die Umgebung lokal ausgewertet. OpenStreetMap lädt Karten für den Ausschnitt. Manuelle Ortswahl, Hilfsortsuche und Bewertungen können Ortsdaten an den Server oder Kartendienste senden.',
+    demoNotice: 'Beispieldaten · keine echten Lagehinweise',
+    mapEmptyTitle: 'Noch keine bestätigten Bewertungen in dieser Ansicht',
+    mapEmptyCopy: 'Noch keine bestätigten Bewertungen in dieser Ansicht. Wähle einen Ort und trage anonym bei.',
+    dockMap: 'Karte', dockSearch:'Suche',
+    originStreet:'Adresse', originMap:'Karte', incidentDetails:'Sichtbarkeit & Datenschutz',
+    dockRate: 'Bewerten',
+    dockReports: 'Verlauf',
+    ratingLocationLabel: 'Du bewertest',
+    ratingLocationUnset: 'Noch keinen Ort gewählt',
+    ratingLocationGps: 'Deinen aktuellen Standort',
+    ratingLocationMap: 'Den auf der Karte gewählten Ort',
+    ratingLocationSearch: 'Das gewählte Suchergebnis',
+    chooseOnMap: 'Auf Karte wählen',
+    mapInstruction: 'Tippe auf die Karte, um einen Ort zu wählen.',
+    rateHere: 'Hier bewerten',
+    incidentWhere:'Wo ist es passiert?', incidentGps:'Meinen Standort verwenden', incidentLocate:'Standort bestimmen',
+    incidentStreet:'Straße suchen', incidentMap:'Ausgewählten Kartenort übernehmen',
+    incidentProvider:'Suche über die App und OpenStreetMap. Bitte Hausnummer und Ort ergänzen.',
+    incidentOpen:'Ereignis melden', incidentChoose:'Was ist passiert?', accident:'Unfall', fire:'Brand',
+    obstruction:'Blockierter Weg', otherIncident:'Sonstiges Ereignis', incidentCancel:'Abbrechen',
+    incidentSend:'Hinweis senden', incidentConfirm:'Ich habe das gerade selbst dort beobachtet.',
+    incidentHelp:'Kein Notruf. Bei akuter Gefahr in Deutschland 112 oder 110 anrufen.',
+    outage:'Stromausfall', majorIncident:'Schwere Gefahrenlage',
+    weather:'Unwetter',
+    incidentPrivacy:'Bei schwerer Gefahrenlage sofort öffentlich als ungeprüfter Hinweis (ungefährer Bereich, Uhrzeit, bis zu 1 Stunde). Sonst erst nach Prüfung. Gerasterte Hinweise bis 24 Stunden. Warnungen gelten 2 Stunden, bei Brand 4, schwerer Gefahrenlage 6 und Stromausfall 12 Stunden ab dem letzten bestätigten Hinweis. Danach grober Verlauf bis zu 180 Tage.',
+    historyTitle:'Ereignisverlauf',
+    historyHint:'Geprüfte frühere Meldungen im Kartenausschnitt. Violette Flächen zeigen ungefähre Bereiche, keine akuten Warnungen. Ohne neue Beiträge werden Farben nach 7 Tagen blasser.',
+    ratingNeedsPlace: 'Wähle zuerst einen Ort – über Standort, Suche oder Karte.',
+    ratingReady: 'Ort gewählt – jetzt kannst du deinen Eindruck bewerten.',
+    locationDisclosureCompany: 'Firmenmodus: Wenn „Meinen Standort teilen“ aktiv ist, wird dein gerundeter Standort an den Server gesendet und Teammitgliedern deiner Firma angezeigt. Du kannst das Teilen jederzeit ausschalten. Karten, Ortssuche und nahegelegene Hilfsorte nutzen OpenStreetMap-Dienste.',
     offlineNotice: 'Offline: Karten, aktuelle Bewertungen und Warnmeldungen können eingeschränkt sein.',
+    connectionUnavailable: 'Aktuelle Daten sind nicht erreichbar. Angezeigte Daten können veraltet sein.',
+    retryConnection: 'Erneut laden',
+    requestTimeout: 'Die Antwort dauert zu lange. Bei einer gesendeten Bewertung ist der Speicherstatus unklar. Bitte lade die Ansicht erneut, bevor du noch einmal bewertest.',
+    ratingSending: 'Deine Bewertung wird gespeichert …',
+    ratingPublished: 'Bewertung veröffentlicht',
+    ratingSavedPrivate: 'Bewertung gespeichert · öffentlich ab 3 unabhängigen Bewertungen',
+    findHelpPlaces: 'Hilfsorte über OpenStreetMap suchen',
+    helpPlacesPrivacy: 'Übermittelt den gewählten Ort gerundet an Overpass. Keine Notruf- oder Verfügbarkeitsauskunft.',
+    areaUnavailable: 'Informationen zu diesem Ort sind gerade nicht erreichbar.',
+    installApp: 'Als App installieren',
+    installIosHint: 'In Safari: Teilen antippen und dann „Zum Home-Bildschirm“ wählen.',
     todayMode: 'Heute',
     thisWeek: 'Diese Woche',
     thisMonth: 'Dieser Monat',
@@ -71,6 +144,8 @@ const texts = {
     yourPosition: 'Dein Standort',
     noPosition: 'Noch nicht gesetzt',
     locating: 'Standort wird ermittelt...',
+    locationRequestPending: 'Standortanfrage läuft. Bitte bestätige gegebenenfalls die Browser-Abfrage.',
+    locationFound: 'Standort gefunden und auf der Karte zentriert.',
     currentMode: 'Ansicht',
     quickRate: 'Schnell bewerten',
     radiusHint: 'Automatisch auf 100 m gerundet',
@@ -89,6 +164,14 @@ const texts = {
     currentAlertSingular: 'aktuelle Meldung',
     currentAlertPlural: 'aktuelle Meldungen',
     noCurrentAlerts: 'Keine aktuellen Meldungen',
+    guidanceSearch: 'Schnellziele',
+    guidanceSearchHint: 'Favorit · Polizei · Krankenhaus',
+    guidanceBeautiful: 'Schöner Ort',
+    policeEmergency: 'Polizei · Telefon 110',
+    hospitalEmergency: 'Krankenhaus · Telefon 112',
+    guidanceSelectHint: 'Wähle ein Ziel für den Richtungspfeil.',
+    guidanceNoTarget: 'Kein passendes Ziel gefunden.',
+    guidanceFromLocation: 'Richtung ab deinem Standort',
     reportSingular: 'Meldung',
     reportPlural: 'Meldungen',
     last24Hours: 'letzte 24 Stunden',
@@ -103,7 +186,7 @@ const texts = {
     bannerCopy: 'Präsentiert von der Berliner Initiative sichere Stadt e.V.',
     excellentNearby: 'Pfeile zeigen zum nachsten sehr gut bewerteten Ort',
     centerMap: 'Zentrieren',
-    searchPlaceholder: 'Ort suchen oder ausprobieren: Alexanderplatz',
+    searchPlaceholder: 'Wohin? Straße, Nr., Ort',
     viewYear: 'Dieses Jahr',
     viewMonth: 'Dieser Monat',
     viewWeek: 'Diese Woche',
@@ -114,13 +197,15 @@ const texts = {
     locationUnavailable: 'Standort ist gerade nicht verfügbar. Bitte WLAN/Mobilfunk aktivieren oder Karte auf den Ort schieben.',
     locationTimeout: 'Standortabfrage dauerte zu lange. Bitte erneut versuchen oder Karte auf den Ort schieben.',
     locationFrameHint: 'Die App scheint eingebettet zu sein. Der Rahmen muss allow="geolocation" erlauben.',
-    mapCenterFallback: 'Standort nicht verfügbar. Die Kartenmitte wird als Bewertungsort verwendet.',
+    mapCenterFallback: 'Standort nicht verfügbar. Tippe den gewünschten Bereich ausdrücklich auf der Karte an.',
     secureContext: 'Geolocation braucht HTTPS oder localhost.',
-    searching: 'Suche lauft...',
+    searching: 'Suche läuft …',
     noSearchResults: 'Ort nicht gefunden. Bitte suche genauer oder mit Stadtangabe.',
     selectLocationFirst: 'Bitte zuerst deinen Standort setzen.',
     ratingSaved: 'Bewertung gespeichert.',
     ratingBlocked: 'Bitte warte etwas, bevor du denselben Bereich erneut bewertest.',
+    ratingLimitReached: 'Dein Bewertungslimit ist vorerst erreicht. Bitte versuche es später erneut.',
+    ratingUnderReview: 'Bewertung gespeichert · auffälliges Muster wird automatisch geprüft',
     funSaved: 'Fun-Hinweis gespeichert.',
     emergencyOn: 'Notfallpfeile zu Polizei und Krankenhaus sind eingeblendet.',
     emergencyOff: 'Notfallansicht wieder ausgeblendet.',
@@ -210,7 +295,7 @@ const texts = {
     mapPopupAverage: 'Durchschnitt',
     funLabels: {
       first_kiss: 'Erster Kuss',
-      sport_success: 'Großter sportlicher Erfolg',
+      sport_success: 'Größter sportlicher Erfolg',
       best_recovery: 'Beste Erholung',
       kind_people: 'Nette Menschen',
       interesting_area: 'Interessante Umgebung'
@@ -242,13 +327,64 @@ const texts = {
   en: {
     defaultView: 'Default: this year',
     brandClaim: 'Move safely. Share good places.',
-    heroTitle: 'Safe or not? Where does it feel good? Tell me!',
+    heroTitle: 'How does it work?',
+    ratingQuestion: 'How does this place feel?',
+    funQuestion: 'What made this place special?',
+    communityMapTitle: 'Ratings by period',
+    trustRegion: 'Area · approx. 175 m',
+    trustThreshold: 'Public after 3',
+    trustSubjective: 'Subjective impression',
+    ratingPrivacyDetail: 'Only aggregated areas with at least three independent ratings appear publicly. Until then, your grey stamp is visible only to you. Ratings are subjective, not a safety guarantee.',
+    journeySummary: 'Choose a place → rate your impression → contribute anonymously',
     heroCopy: 'Share in seconds how a place feels right now. The map shows beautiful, neutral and unsafe areas without exposing individual shops or private people.',
     locateMe: 'My location',
     locateActionHint: 'allow · center · show',
-    locationDisclosureDefault: 'Location is requested only after you tap. It is used to center, show and rate your surroundings.',
-    locationDisclosureCompany: 'Company mode: If “Share my location” is active, your rounded location is sent to the server and shown to team members in your company. You can turn sharing off at any time.',
+    locationActionPending: 'waiting for browser permission',
+    locationDisclosureCompact: 'Location with permission · Privacy',
+    details: 'Details',
+    locationDisclosureDefault: 'With existing browser permission, your position is checked once at launch. Otherwise tap My location. Revoke permission in browser settings. Nearby ratings are processed locally at launch. OpenStreetMap loads the visible map. Manual location selection, help searches and ratings may send location data to the server or map services.',
+    demoNotice: 'Sample data · not real safety information',
+    mapEmptyTitle: 'No confirmed ratings in this view yet',
+    mapEmptyCopy: 'No confirmed ratings in this view yet. Choose a place and contribute anonymously.',
+    dockMap: 'Map',
+    dockRate: 'Rate',
+    dockReports: 'History',
+    ratingLocationLabel: 'You are rating',
+    ratingLocationUnset: 'No place selected yet',
+    ratingLocationGps: 'Your current location',
+    ratingLocationMap: 'The place selected on the map',
+    ratingLocationSearch: 'The selected search result',
+    chooseOnMap: 'Pick on map',
+    mapInstruction: 'Tap the map to choose a place.',
+    rateHere: 'Rate here',
+    dockSearch:'Search', originStreet:'Address', originMap:'Map point', incidentDetails:'Visibility & privacy',
+    incidentWhere:'Where did it happen?', incidentGps:'Use my location', incidentLocate:'Find my location',
+    incidentStreet:'Search by street', incidentMap:'Use selected map location',
+    incidentProvider:'Search via the app and OpenStreetMap. Include the house number and town.',
+    incidentOpen:'Report incident', incidentChoose:'What happened?', accident:'Accident', fire:'Fire',
+    obstruction:'Blocked path', otherIncident:'Other incident', incidentCancel:'Cancel',
+    incidentSend:'Submit report', incidentConfirm:'I just witnessed this incident at the marked place.',
+    incidentHelp:'Not an emergency service. In immediate danger in Germany call 112 or 110.',
+    outage:'Power outage', majorIncident:'Major emergency',
+    weather:'Severe weather',
+    incidentPrivacy:'Major emergencies may appear immediately as unverified (approximate area and time, up to 1 hour). Others require review. Rounded reports kept up to 24 hours. Alerts last 2 hours, fires 4, major emergencies 6 and outages 12 hours from the latest confirmed report. Coarse history up to 180 days.',
+    historyTitle:'Incident history',
+    historyHint:'Reviewed past reports in the visible area. Purple areas indicate approximate locations, not active alerts. Colours fade after 7 days without new reports.',
+    ratingNeedsPlace: 'Choose a place first – by location, search or map.',
+    ratingReady: 'Place selected – you can now rate your impression.',
+    locationDisclosureCompany: 'Company mode: If “Share my location” is active, your rounded location is sent to the server and shown to team members in your company. You can turn sharing off at any time. Maps, place search and nearby help locations use OpenStreetMap services.',
     offlineNotice: 'Offline: Maps, current ratings and alerts may be limited.',
+    connectionUnavailable: 'Current data is unavailable. Displayed data may be out of date.',
+    retryConnection: 'Reload data',
+    requestTimeout: 'The response took too long. If you sent a rating, its save status is unknown. Reload the view before rating again.',
+    ratingSending: 'Saving your rating …',
+    ratingPublished: 'Rating published',
+    ratingSavedPrivate: 'Rating saved · public after 3 independent ratings',
+    findHelpPlaces: 'Find help locations via OpenStreetMap',
+    helpPlacesPrivacy: 'Sends the rounded selected location to Overpass. Not an emergency call or availability check.',
+    areaUnavailable: 'Information about this place is temporarily unavailable.',
+    installApp: 'Install app',
+    installIosHint: 'In Safari, tap Share and then “Add to Home Screen”.',
     todayMode: 'Today',
     thisWeek: 'This week',
     thisMonth: 'This month',
@@ -257,6 +393,8 @@ const texts = {
     yourPosition: 'Your location',
     noPosition: 'Not set yet',
     locating: 'Locating...',
+    locationRequestPending: 'Location request in progress. Please confirm the browser prompt if it appears.',
+    locationFound: 'Location found and centered on the map.',
     currentMode: 'View',
     quickRate: 'Quick rate',
     radiusHint: 'Automatically rounded to 100 m',
@@ -275,6 +413,14 @@ const texts = {
     currentAlertSingular: 'current report',
     currentAlertPlural: 'current reports',
     noCurrentAlerts: 'No current reports',
+    guidanceSearch: 'Quick destinations',
+    guidanceSearchHint: 'Favorite · police · hospital',
+    guidanceBeautiful: 'Beautiful place',
+    policeEmergency: 'Police · Phone 110',
+    hospitalEmergency: 'Hospital · Phone 112',
+    guidanceSelectHint: 'Choose a destination for the direction arrow.',
+    guidanceNoTarget: 'No matching destination found.',
+    guidanceFromLocation: 'Direction from your location',
     reportSingular: 'report',
     reportPlural: 'reports',
     last24Hours: 'last 24 hours',
@@ -289,7 +435,7 @@ const texts = {
     bannerCopy: 'Presented by Berliner Initiative sichere Stadt e.V.',
     excellentNearby: 'Arrows point to the next very well rated area',
     centerMap: 'Center',
-    searchPlaceholder: 'Search place or try: Alexanderplatz',
+    searchPlaceholder: 'Where to? Street, city',
     viewYear: 'This year',
     viewMonth: 'This month',
     viewWeek: 'This week',
@@ -300,13 +446,15 @@ const texts = {
     locationUnavailable: 'Location is currently unavailable. Please enable Wi-Fi/mobile data or move the map to the place.',
     locationTimeout: 'Location request timed out. Please try again or move the map to the place.',
     locationFrameHint: 'The app seems to be embedded. The frame must allow geolocation.',
-    mapCenterFallback: 'Location unavailable. The map center is used as the rating place.',
+    mapCenterFallback: 'Location unavailable. Please tap the intended area explicitly on the map.',
     secureContext: 'Geolocation requires HTTPS or localhost.',
     searching: 'Searching...',
     noSearchResults: 'Place not found. Please try a more specific search.',
     selectLocationFirst: 'Please set your location first.',
     ratingSaved: 'Rating saved.',
     ratingBlocked: 'Please wait a bit before rating the same area again.',
+    ratingLimitReached: 'Your rating limit has been reached for now. Please try again later.',
+    ratingUnderReview: 'Rating saved · unusual pattern is being checked automatically',
     funSaved: 'Fun marker saved.',
     emergencyOn: 'Emergency arrows to police and hospital are visible.',
     emergencyOff: 'Emergency overlay hidden again.',
@@ -431,8 +579,7 @@ const scoreDefinitions = [1, 2, 3, 4, 5];
 const funTags = ['first_kiss', 'sport_success', 'best_recovery', 'kind_people', 'interesting_area'];
 const companyAlertTypes = ['gun', 'knife', 'violence', 'mob'];
 const COMPANY_DANGER_RADIUS_METERS = 50000;
-const GEOLOCATION_OPTIONS = { enableHighAccuracy: false, maximumAge: 120000, timeout: 30000 };
-const GEOLOCATION_WATCH_OPTIONS = { enableHighAccuracy: false, maximumAge: 120000, timeout: 30000 };
+const GEOLOCATION_OPTIONS = { enableHighAccuracy: false, maximumAge: 120000, timeout: 15000 };
 const funIcons = {
   first_kiss: '💋',
   sport_success: '🏆',
@@ -460,22 +607,38 @@ const layers = {
   dangerView: L.layerGroup().addTo(map),
   emergency: L.layerGroup().addTo(map),
   fun: L.layerGroup().addTo(map),
+  pendingRatings: L.layerGroup().addTo(map),
+  ink: L.layerGroup().addTo(map),
   people: L.layerGroup().addTo(map),
   arrows: L.layerGroup().addTo(map)
 };
+// Stable marker identity preserves running animations, keyboard focus and open popups.
+const ratingMarkers = new Map();
+const pendingRatingMarkers = new Map();
+const inkRegionWashes = new Map();
+const inkRenderer = L.svg({ padding: 0.5 });
 
 function refreshMapSize() {
-  [0, 120, 360, 800].forEach((delay) => {
-    window.setTimeout(() => {
-      map.invalidateSize();
-    }, delay);
-  });
+  window.requestAnimationFrame(() => map.invalidateSize({ debounceMoveend: true }));
+}
+
+if ('ResizeObserver' in window) {
+  const mapResize = new ResizeObserver(refreshMapSize);
+  mapResize.observe(map.getContainer());
+  const header = document.querySelector('.compact-topbar');
+  if (header) {
+    const headerResize = new ResizeObserver(() => {
+      document.documentElement.style.setProperty('--header-space', (header.offsetHeight + 32) + 'px');
+    });
+    headerResize.observe(header);
+  }
 }
 
 let userMarker = null;
-let watchId = null;
 let latestAlertId = '';
 let pollTimer = null;
+let deferredInstallPrompt = null;
+let hasSuccessfulRating = false;
 const debugMode = new URLSearchParams(window.location.search).get('debug') === '1';
 
 const languageToggle = document.getElementById('languageToggle');
@@ -485,6 +648,8 @@ const loginPopover = document.getElementById('loginPopover');
 const registeredPanel = document.getElementById('registeredPanel');
 const locateBtn = document.getElementById('locateBtn');
 const locationDisclosure = document.getElementById('locationDisclosure');
+const locationDisclosureDetail = document.getElementById('locationDisclosureDetail');
+const installAppButton = document.getElementById('installAppButton');
 const offlineNotice = document.getElementById('offlineNotice');
 const currentAlertsBtn = document.getElementById('currentAlertsBtn');
 const mainDangerBtn = document.getElementById('mainDangerBtn');
@@ -497,6 +662,9 @@ const debugStatus = document.getElementById('debugStatus');
 const searchForm = document.getElementById('searchForm');
 const searchInput = document.getElementById('searchInput');
 const searchResults = document.getElementById('searchResults');
+const guidanceSearchToggle = document.getElementById('guidanceSearchToggle');
+const guidanceSearchMenu = document.getElementById('guidanceSearchMenu');
+const guidanceSearchResult = document.getElementById('guidanceSearchResult');
 const ratingButtons = document.getElementById('ratingButtons');
 const funButtons = document.getElementById('funButtons');
 const legendList = document.getElementById('legendList');
@@ -506,6 +674,7 @@ const companyPanel = document.getElementById('companyPanel');
 const alertStrip = document.getElementById('alertStrip');
 const companyTicker = document.getElementById('companyTicker');
 const mapPanel = document.querySelector('.map-panel');
+const mapEmptyState = document.getElementById('mapEmptyState');
 const reportTicker = document.getElementById('reportTicker');
 const consentBanner = document.getElementById('consentBanner');
 const comfortConsentInput = document.getElementById('comfortConsentInput');
@@ -513,38 +682,46 @@ const necessaryConsentBtn = document.getElementById('necessaryConsentBtn');
 const saveConsentBtn = document.getElementById('saveConsentBtn');
 const acceptComfortBtn = document.getElementById('acceptComfortBtn');
 const cookieSettingsBtn = document.getElementById('cookieSettingsBtn');
+const demoNotice = document.getElementById('demoNotice');
+const ratingLocationText = document.getElementById('ratingLocationText');
+const ratingAvailability = document.getElementById('ratingAvailability');
+const ratingCardElement = document.getElementById('ratingCard');
 
 const viewOptions = ['today', 'week', 'month', 'year'];
 
-function closestButton(element) {
-  let current = element;
-  while (current && current !== document.body) {
-    if (current.tagName && current.tagName.toLowerCase() === 'button') return current;
-    current = current.parentNode;
-  }
-  return null;
+function updateRatingLocation() {
+  if (!ratingLocationText) return;
+  const keyBySource = {
+    gps: 'ratingLocationGps',
+    search: 'ratingLocationSearch',
+    map: 'ratingLocationMap'
+  };
+  ratingLocationText.textContent = state.locationLabel || t(keyBySource[state.locationSource] || 'ratingLocationUnset');
+  const hasPlace = Boolean(state.userPos);
+  if (ratingAvailability) ratingAvailability.textContent = t(hasPlace ? 'ratingReady' : 'ratingNeedsPlace');
+  if (ratingCardElement) ratingCardElement.classList.toggle('is-awaiting-place', !hasPlace);
+  document.getElementById('mapRate').classList.toggle('hidden', !hasPlace);
+  document.getElementById('ratingLocation').classList.toggle('has-place', hasPlace);
+  if (funToggle) funToggle.disabled = !hasPlace;
+  renderRatingButtons();
 }
 
-function installTouchButtonFallback() {
-  document.addEventListener('touchend', (event) => {
-    const button = closestButton(event.target);
-    if (!button || button.disabled) return;
-    event.preventDefault();
-    event.stopPropagation();
-    activateButtonFromTouch(button);
-  }, { passive: false });
-}
 
 function t(key) {
   const lang = texts[state.language];
   return key.split('.').reduce((value, part) => value && value[part], lang) || key;
 }
 
+let consentReturnFocus = null;
+
 function showConsentBanner(force = false) {
   const consent = storedConsent();
   if (!force && consent) return;
   comfortConsentInput.checked = consent && consent.comfort === true;
+  consentReturnFocus = document.activeElement;
   consentBanner.classList.remove('hidden');
+  document.body.classList.add('consent-open');
+  window.requestAnimationFrame(() => necessaryConsentBtn.focus());
 }
 
 function saveConsent(comfort) {
@@ -564,6 +741,9 @@ function saveConsent(comfort) {
   }
 
   consentBanner.classList.add('hidden');
+  document.body.classList.remove('consent-open');
+  if (consentReturnFocus && typeof consentReturnFocus.focus === 'function') consentReturnFocus.focus();
+  consentReturnFocus = null;
   updateTranslations();
 }
 
@@ -582,10 +762,41 @@ function applyUserMode() {
 }
 
 function updateLocationDisclosure() {
-  if (!locationDisclosure) return;
-  locationDisclosure.textContent = state.user && state.user.role === 'company'
+  if (!locationDisclosureDetail) return;
+  locationDisclosureDetail.textContent = state.user && state.user.role === 'company'
     ? t('locationDisclosureCompany')
     : t('locationDisclosureDefault');
+}
+
+function setLocationDisclosureStatus(message, expand = false) {
+  if (!locationDisclosureDetail) return;
+  updateLocationDisclosure();
+  // Statusmeldungen ersetzen niemals die Datenschutzinformation.
+  if (message) showStatus(message);
+}
+
+function showInstallOption() {
+  if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) return;
+  const isIosSafari = (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) && /Safari/.test(navigator.userAgent) && !/CriOS|FxiOS|EdgiOS/.test(navigator.userAgent);
+  if (installAppButton && (deferredInstallPrompt || isIosSafari)) installAppButton.classList.remove('hidden');
+}
+
+async function installApp() {
+  if (!deferredInstallPrompt) {
+    const help = document.getElementById('installHelp');
+    help.textContent = t('installIosHint');
+    help.classList.remove('hidden');
+    return;
+  }
+  const prompt = deferredInstallPrompt;
+  deferredInstallPrompt = null;
+  installAppButton.classList.add('hidden');
+  try {
+    await prompt.prompt();
+    await prompt.userChoice;
+  } catch (error) {
+    debugLog(`Installation: ${errorMessage(error)}`);
+  }
 }
 
 function scoreColor(score) {
@@ -605,16 +816,7 @@ function circleOpacityForZoom() {
   };
 }
 
-function updateCircleOpacity() {
-  const { cloudAlpha, cloudSize } = ratingCloudMetricsForZoom();
-  state.cellCircles.forEach((cloud) => {
-    const markerElement = typeof cloud.getElement === 'function' ? cloud.getElement() : null;
-    const element = markerElement ? markerElement.querySelector('.rating-cloud-visual') : null;
-    if (!element) return;
-    element.style.setProperty('--cloud-alpha', cloudAlpha);
-    element.style.setProperty('--cloud-size', `${cloudSize}px`);
-  });
-}
+function updateCircleOpacity() {}
 
 function seededUnit(seed) {
   let hash = 2166136261;
@@ -631,34 +833,203 @@ function offsetLatLng(lat, lng, northMeters, eastMeters) {
   return [lat + latOffset, lng + lngOffset];
 }
 
-function ratingCloudAnchor(cell) {
-  const seed = cell.cellId || `${cell.lat}:${cell.lng}:${cell.averageScore}`;
-  const angle = seededUnit(`${seed}:label-angle`) * Math.PI * 2;
-  const distance = 18 + seededUnit(`${seed}:label-distance`) * 22;
-  return offsetLatLng(cell.lat, cell.lng, Math.sin(angle) * distance, Math.cos(angle) * distance);
+function stampForeground(score) {
+  return score >= 2.6 && score <= 4.5 ? '#172033' : '#ffffff';
 }
 
-function ratingCloudMetricsForZoom() {
+function cellsForCurrentZoom(cells) {
   const zoom = map.getZoom();
-  const normalized = Math.max(0, Math.min(1, (zoom - 10) / 8));
-  return {
-    cloudAlpha: Number((0.16 + normalized * 0.46).toFixed(3)),
-    cloudSize: Math.round(46 + normalized * 98)
-  };
+  if (zoom >= 14) return cells.map((cell) => ({ ...cell, sourceCells: [cell], isCluster: false }));
+  const binSize = zoom <= 9 ? 74 : zoom <= 11 ? 62 : 52;
+  const buckets = new Map();
+  cells.forEach((cell) => {
+    const point = map.project([cell.lat, cell.lng], zoom);
+    const key = `${Math.floor(point.x / binSize)}:${Math.floor(point.y / binSize)}`;
+    const bucket = buckets.get(key) || { weightedScore: 0, count: 0, lat: 0, lng: 0, scoreCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }, sourceCells: [], lastReportAt: cell.lastReportAt };
+    const count = Math.max(1, Number(cell.count) || 1);
+    bucket.weightedScore += Number(cell.averageScore) * count;
+    bucket.count += count;
+    bucket.lat += Number(cell.lat) * count;
+    bucket.lng += Number(cell.lng) * count;
+    bucket.sourceCells.push(cell);
+    Object.keys(bucket.scoreCounts).forEach((score) => {
+      bucket.scoreCounts[score] += Number((cell.scoreCounts && cell.scoreCounts[score]) || 0);
+    });
+    if (new Date(cell.lastReportAt) > new Date(bucket.lastReportAt)) bucket.lastReportAt = cell.lastReportAt;
+    buckets.set(key, bucket);
+  });
+  return [...buckets.values()].map((bucket) => ({
+    cellId: bucket.sourceCells.length === 1 ? bucket.sourceCells[0].cellId : '',
+    averageScore: bucket.weightedScore / bucket.count,
+    count: bucket.count,
+    lat: bucket.lat / bucket.count,
+    lng: bucket.lng / bucket.count,
+    lastReportAt: bucket.lastReportAt,
+    scoreCounts: bucket.scoreCounts,
+    sourceCells: bucket.sourceCells,
+    isCluster: bucket.sourceCells.length > 1,
+    radiusMeters: Math.max(...bucket.sourceCells.map(entry => AppInk.radius(entry.radiusMeters))),
+    isDemo: bucket.sourceCells.every((entry) => entry.isDemo)
+  }));
 }
 
-function ratingCloudIcon(cell) {
-  const seed = cell.cellId || `${cell.lat}:${cell.lng}:${cell.averageScore}`;
-  const { cloudAlpha, cloudSize } = ratingCloudMetricsForZoom();
-  const color = scoreColor(cell.averageScore);
-  const delay = Number((seededUnit(`${seed}:delay`) * 7).toFixed(2));
-  const rotate = Math.round((seededUnit(`${seed}:rotate`) - 0.5) * 14);
+function ratingStampIcon(cell, displayScore) {
+  const size = [48, 44];
+  const label = `${t('mapPopupAverage')}: ${displayScore} ${state.language === 'de' ? 'von 5 Sternen' : 'out of 5 stars'}; ${t('mapPopupReports')}: ${cell.count}; ${state.language === 'de' ? 'subjektiver Community-Eindruck, zusammengefasste Region' : 'subjective community impression, aggregated area'}`;
   return iconHtml(
-    `<div class="rating-cloud-visual" style="--cloud-color:${color}; --cloud-alpha:${cloudAlpha}; --cloud-size:${cloudSize}px; --cloud-delay:-${delay}s; --cloud-rotate:${rotate}deg"></div>`,
-    'rating-cloud-marker',
-    [cloudSize, Math.round(cloudSize * 0.68)],
-    [Math.round(cloudSize * 0.5), Math.round(cloudSize * 0.34)]
+    AppInk.label({ value: displayScore, count: cell.count, isPrivate: cell.count < 3, language: state.language, title: label }),
+    'ink-region-marker', size, [size[0] / 2, size[1] / 2]
   );
+}
+
+function privatePendingRatingIcon(entry) {
+  const size = [48, 44];
+  const displayScore = Math.max(1, Math.min(5, 6 - Number(entry.score || 3)));
+  const waitingFor = Math.max(0, Number(entry.minimumRatings || 3) - Number(entry.currentRatings || 0));
+  const title = state.language === 'de'
+    ? `Deine Bewertung gespeichert · noch ${waitingFor} bis sichtbar`
+    : `Your rating is saved · ${waitingFor} until visible`;
+  return iconHtml(
+    AppInk.label({ value: displayScore, isPrivate: true, language: state.language, title }),
+    'ink-private-marker', size, [size[0] / 2, size[1] / 2]
+  );
+}
+
+function renderRegionInk(data) {
+  // Geographic washes use the original regions, never the screen-space clusters.
+  const regions = (data?.cells || []).map(cell => ({ ...cell, inkKey: `public:${cell.cellId || `${cell.lat}:${cell.lng}`}`, isPrivate: cell.count < 3 }));
+  if (!state.legendFilter) state.privatePendingRatings.forEach(entry => regions.push({
+    ...entry, inkKey: `private:${entry.cellId}`, isPrivate: true, averageScore: entry.score
+  }));
+  const visible = new Set();
+  regions.forEach(region => {
+    const key = region.inkKey;
+    const seed = region.cellId || `${region.lat}:${region.lng}`;
+    visible.add(key);
+    const metres = AppInk.radius(region.radiusMeters);
+    const color = AppInk.color(6 - Number(region.averageScore), region.isPrivate);
+    const strength = AppInk.freshness(region.lastReportAt);
+    const signature = JSON.stringify([region.lat, region.lng, metres, color, region.isPrivate, strength]);
+    const cached = inkRegionWashes.get(key);
+    if (cached?.signature === signature) return;
+    const arriving = state.stampedCellId && (region.cellId === state.stampedCellId || region.sourceCellIds?.includes(state.stampedCellId));
+    const shapes = [1, .82, .62].map((scale, index) => {
+      // Three faint layers soften the edge; together they cover only about 18%.
+      const opacity = [.045, .065, .08][index] * strength;
+      const points = AppInk.footprint(region.lat, region.lng, metres, seed, scale);
+      const style = { fillColor: color, fillOpacity: opacity };
+      const shape = cached?.shapes[index] || L.polygon(points, {
+        ...style, stroke: false, interactive: false, renderer: inkRenderer,
+        className: `ink-region${arriving ? ' is-ink-arriving' : ''}`
+      }).addTo(layers.ink);
+      if (cached) shape.setLatLngs(points).setStyle(style);
+      shape.getElement()?.style.setProperty('--ink-opacity', String(opacity));
+      return shape;
+    });
+    inkRegionWashes.set(key, { shapes, signature });
+  });
+  inkRegionWashes.forEach((cached, key) => {
+    if (visible.has(key)) return;
+    cached.shapes.forEach(shape => layers.ink.removeLayer(shape));
+    inkRegionWashes.delete(key);
+  });
+}
+
+function bindOrUpdateRatingPopup(marker, content, options) {
+  // Passing new options to Leaflet.bindPopup replaces even an open popup.
+  // Keep the existing instance so its contents follow the updated average.
+  if (marker.getPopup()) marker.setPopupContent(content);
+  else marker.bindPopup(content, options);
+}
+
+function renderPrivatePendingRatings(data) {
+  const publishedCellIds = new Set((data?.cells || []).flatMap((cell) => [cell.cellId, ...(cell.sourceCellIds || [])]).filter(Boolean));
+  state.privatePendingRatings = state.privatePendingRatings.filter((entry) => !publishedCellIds.has(entry.cellId));
+  const entries = state.legendFilter ? [] : state.privatePendingRatings;
+  const visibleIds = new Set(entries.map(entry => entry.cellId));
+  pendingRatingMarkers.forEach((cached, key) => {
+    if (!visibleIds.has(key)) {
+      layers.pendingRatings.removeLayer(cached.marker);
+      pendingRatingMarkers.delete(key);
+    }
+  });
+  entries.forEach((entry) => {
+    const signature = JSON.stringify([entry, state.language]);
+    const cached = pendingRatingMarkers.get(entry.cellId);
+    if (cached?.signature === signature) return;
+    const waitingFor = Math.max(0, Number(entry.minimumRatings || 3) - Number(entry.currentRatings || 0));
+    const detail = state.language === 'de'
+      ? `<strong>Deine Bewertung ist gespeichert.</strong><br>Sie ist nur auf diesem Gerät sichtbar. Noch ${waitingFor} unabhängige Bewertung${waitingFor === 1 ? '' : 'en'}, dann erscheint die Region öffentlich.`
+      : `<strong>Your rating is saved.</strong><br>It is visible only on this device. ${waitingFor} more independent rating${waitingFor === 1 ? '' : 's'} are needed before the area appears publicly.`;
+    const marker = cached?.marker || L.marker([entry.lat, entry.lng], {
+      icon: privatePendingRatingIcon(entry),
+      zIndexOffset: 1000,
+      keyboard: true,
+      title: state.language === 'de' ? 'Deine noch private Bewertung' : 'Your private pending rating'
+    });
+    if (cached) marker.setLatLng([entry.lat, entry.lng]).setIcon(privatePendingRatingIcon(entry));
+    bindOrUpdateRatingPopup(marker, detail, { maxWidth: 280, maxHeight: 180 });
+    marker.addTo(layers.pendingRatings);
+    pendingRatingMarkers.set(entry.cellId, { marker, signature });
+  });
+  renderRegionInk(data);
+}
+
+function rememberPrivatePendingRating(result, score, position) {
+  if (!position || result.published || result.reviewStatus === 'held') return;
+  const entry = {
+    cellId: result.cellId || `${position.lat.toFixed(3)}:${position.lng.toFixed(3)}`,
+    lat: position.lat,
+    lng: position.lng,
+    score,
+    currentRatings: Number(result.currentRatings || 1),
+    minimumRatings: Number(result.minimumRatings || 3),
+    radiusMeters: AppInk.radius(result.clusterRadiusMeters)
+  };
+  const index = state.privatePendingRatings.findIndex((existing) => existing.cellId === entry.cellId);
+  if (index >= 0) state.privatePendingRatings[index] = entry;
+  else state.privatePendingRatings.push(entry);
+}
+
+function ratingReviewPopup(cell, displayScore) {
+  const stars = displayScore;
+  const starWidth = Math.max(0, Math.min(100, (stars / 5) * 100));
+  const counts = cell.scoreCounts || {};
+  const rows = [5, 4, 3, 2, 1].map((star) => {
+    const appScore = 6 - star;
+    const count = Number(counts[appScore] || 0);
+    const percent = cell.count ? Math.round((count / cell.count) * 100) : 0;
+    return `<div class="review-breakdown-row" aria-label="${star} Sterne: ${percent} Prozent">
+      <span>${star}★</span><span class="review-bar"><span style="width:${percent}%"></span></span><span>${percent}%</span>
+    </div>`;
+  }).join('');
+  const heading = state.language === 'de' ? 'Bewertung dieser Region' : 'Rating for this area';
+  const reviews = state.language === 'de' ? `${cell.count} ${cell.count === 1 ? 'Bewertung' : 'Bewertungen'}` : `${cell.count} ${cell.count === 1 ? 'rating' : 'ratings'}`;
+  const appScale = state.language === 'de' ? 'Community-Bewertung' : 'Community rating';
+  const updated = state.language === 'de' ? 'Zuletzt bewertet' : 'Last rated';
+  const demoLabel = cell.isDemo
+    ? `<p class="review-demo-label">${state.language === 'de' ? 'Beispieldaten – keine echte Lageinformation' : 'Sample data – not real safety information'}</p>`
+    : '';
+  const radius = AppInk.radius(cell.radiusMeters);
+  const privacyNote = cell.isCluster
+    ? (state.language === 'de' ? `Mehrere zusammengefasste Regionen in dieser Übersicht. Zoome hinein für die einzelnen Farbfelder mit jeweils etwa ${radius} Metern Umkreis. Die Farben zeigen subjektive Eindrücke, keine genauen Sicherheitsgrenzen.` : `Several aggregated areas in this overview. Zoom in for individual colour washes, each within roughly ${radius} metres. Colours represent subjective impressions, not exact safety boundaries.`)
+    : state.language === 'de'
+    ? `<strong>Zusammengefasste Region im Umkreis von etwa ${radius} Metern.</strong> Nahe Bewertungen werden auch über Rastergrenzen hinweg gebündelt. Die transparente Farbfläche veranschaulicht den Community-Durchschnitt, keine genaue Sicherheitsgrenze. Kein einzelnes Haus oder Geschäft wird hervorgehoben.`
+    : `<strong>Aggregated area within roughly ${radius} metres.</strong> Nearby ratings are combined across grid boundaries. The transparent colour represents the community average, not an exact safety boundary. No individual building or business is singled out.`;
+  return `<article class="rating-review-card">
+    ${demoLabel}
+    <h3>${heading}</h3>
+    <div class="review-summary">
+      <strong>${stars.toFixed(1)}</strong>
+      <span class="review-stars" aria-label="${stars.toFixed(1)} von 5 Sternen"><span aria-hidden="true">★★★★★</span><span class="review-stars-fill" aria-hidden="true" style="width:${starWidth}%">★★★★★</span></span>
+    </div>
+    <p class="review-count">${reviews}</p>
+    <p class="review-privacy-note">${privacyNote}</p>
+    <div class="review-breakdown">${rows}</div>
+    <dl class="review-facts"><div><dt>${appScale}</dt><dd>${displayScore} / 5</dd></div><div><dt>${updated}</dt><dd>${formatDate(cell.lastReportAt)}</dd></div></dl>
+    <p class="review-scale-note">${state.language === 'de' ? '5 Sterne = sehr gut. Subjektiver Community-Eindruck, keine Sicherheitsgarantie.' : '5 stars = very good. Subjective community impression, not a safety guarantee.'}</p>
+    ${cell.cellId ? `<button class="review-report-button" type="button" data-report-cell="${escapeHtml(cell.cellId)}">Region zur Prüfung melden</button>` : ''}
+  </article>`;
 }
 
 function markerDetailLevel() {
@@ -745,9 +1116,25 @@ function updateOfflineNotice() {
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/service-worker.js').catch((error) => {
-      console.warn('Service Worker konnte nicht registriert werden.', error);
-    });
+    navigator.serviceWorker.register('/service-worker.js')
+      .then((registration) => {
+        registration.update().catch(() => {});
+        if (registration.waiting) {
+          registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+        registration.addEventListener('updatefound', () => {
+          const worker = registration.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              worker.postMessage({ type: 'SKIP_WAITING' });
+            }
+          });
+        });
+      })
+      .catch((error) => {
+        console.warn('Service Worker konnte nicht registriert werden.', error);
+      });
   });
 }
 
@@ -789,6 +1176,12 @@ function showLocationProblem(message) {
 
 function showSentToast(message) {
   if (!sentToast) return;
+  const statusRect = submitStatus.getBoundingClientRect();
+  // One textual confirmation in view is enough; the toast is the off-screen fallback.
+  if (statusRect.width > 0 && statusRect.height > 0 && statusRect.top >= 0 && statusRect.bottom <= window.innerHeight - 90) {
+    sentToast.classList.remove('is-visible');
+    return;
+  }
   sentToast.textContent = message;
   sentToast.classList.remove('hidden', 'is-visible');
   void sentToast.offsetWidth;
@@ -798,42 +1191,138 @@ function showSentToast(message) {
   }, 2000);
 }
 
-function showSentPigeon(button, message = 'Meldung gesendet') {
-  if (!button) {
-    showStatus(message);
-    showSentToast(message);
-    return;
-  }
-  const rect = button.getBoundingClientRect();
-  const startX = rect.left + rect.width * 0.52;
-  const startY = rect.top + rect.height * 0.45;
-  const safeEndX = window.innerWidth + 120;
-  const flightX = Math.max(240, safeEndX - startX);
-  const loopX = Math.min(130, Math.max(76, window.innerWidth * 0.18));
-  const loopY = Math.min(118, Math.max(76, window.innerHeight * 0.16));
-  const pigeon = document.createElement('span');
-  pigeon.className = 'sent-pigeon';
-  pigeon.style.setProperty('--pigeon-start-x', `${startX}px`);
-  pigeon.style.setProperty('--pigeon-start-y', `${startY}px`);
-  pigeon.style.setProperty('--pigeon-loop-x', `${loopX}px`);
-  pigeon.style.setProperty('--pigeon-loop-y', `${loopY}px`);
-  pigeon.style.setProperty('--pigeon-flight-x', `${flightX}px`);
-  pigeon.innerHTML = '<span class="pigeon-body" aria-hidden="true">🕊️</span><span class="pigeon-note" aria-hidden="true"></span>';
-  document.body.appendChild(pigeon);
-  showStatus(message);
-  showSentToast(message);
-  window.setTimeout(() => {
-    pigeon.remove();
-  }, 4300);
+function ratingFeedbackRegion(position, result = {}) {
+  const cell = (state.mapData?.cells || []).find(entry => entry.cellId === result.cellId || entry.sourceCellIds?.includes(result.cellId));
+  return cell || { ...position, cellId: result.cellId || 'local', radiusMeters: AppInk.radius(result.clusterRadiusMeters) };
 }
 
-function showRatingSentFeedback(button, message = 'Meldung gesendet') {
+function mapFeedbackPoint(position, result = {}, button = null) {
+  const viewport = { width: window.innerWidth, height: window.innerHeight, bottomInset: window.innerWidth > 900 ? 100 : 180 };
+  if (position && mapPanel) {
+    const region = ratingFeedbackRegion(position, result);
+    const rect = map.getContainer().getBoundingClientRect();
+    const point = map.latLngToContainerPoint([region.lat, region.lng]);
+    const exact = { x: rect.left + point.x, y: rect.top + point.y };
+    const target = AppMotion.feedbackTarget(exact, rect, viewport);
+    // Never stamp a different map location just to fit a decorative animation.
+    if (target && Math.abs(target.x - exact.x) < 1 && Math.abs(target.y - exact.y) < 1) return { ...exact, onMap: true, region };
+  }
+  // On small screens keep confirmation near the action; never scroll the user away.
+  if (button) {
+    const buttonRect = button.getBoundingClientRect();
+    if (buttonRect.top >= 0 && buttonRect.bottom <= viewport.height) {
+      return { x: buttonRect.left + buttonRect.width / 2, y: buttonRect.top + buttonRect.height / 2 };
+    }
+  }
+  const rect = ratingCardElement.getBoundingClientRect();
+  const preferred = { x: rect.left + rect.width / 2, y: rect.top + 90 };
+  return AppMotion.feedbackTarget(preferred, rect, viewport)
+    || AppMotion.feedbackTarget(preferred, { left: 0, top: 0, right: viewport.width, bottom: viewport.height }, viewport);
+}
+
+function showMapRatingStamp(score, position, result = {}, target = mapFeedbackPoint(position, result)) {
+  if (!target) return;
+  activeStampCleanup?.();
+  const displayScore = Math.max(1, Math.min(5, 6 - Number(score || 3)));
+  const published = result.published === true;
+  const count = Number(result.currentRatings || 0);
+  const minimum = Number(result.minimumRatings || 3);
+  const detail = result.reviewStatus === 'held'
+    ? (state.language === 'de' ? 'Gespeichert · wird geprüft' : 'Saved · under review')
+    : published
+    ? (state.language === 'de' ? 'Jetzt auf der Karte sichtbar' : 'Now visible on the map')
+    : state.language === 'de'
+      ? `Gespeichert · ${Math.max(0, minimum - count)} bis sichtbar`
+      : `Saved · ${Math.max(0, minimum - count)} until visible`;
+  const impact = document.createElement('span');
+  impact.className = `rating-map-stamp-feedback ${published ? 'is-published' : 'is-private'}${target.onMap ? '' : ' is-action-feedback'}`;
+  impact.setAttribute('aria-hidden', 'true');
+  let container = impact;
+  let radiusPixels = 44;
+  const region = target.region || {};
+  if (target.onMap) {
+    const rect = map.getContainer().getBoundingClientRect();
+    const center = map.latLngToContainerPoint([region.lat, region.lng]);
+    const edge = map.latLngToContainerPoint(offsetLatLng(region.lat, region.lng, 0, AppInk.radius(region.radiusMeters)));
+    radiusPixels = Math.hypot(edge.x - center.x, edge.y - center.y);
+    container = document.createElement('span');
+    container.className = 'ink-feedback-clip';
+    container.setAttribute('aria-hidden', 'true');
+    Object.assign(container.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+    container.appendChild(impact);
+    impact.style.setProperty('--rating-impact-x', `${target.x - rect.left}px`);
+    impact.style.setProperty('--rating-impact-y', `${target.y - rect.top}px`);
+  } else {
+    impact.style.setProperty('--rating-impact-x', `${target.x}px`);
+    impact.style.setProperty('--rating-impact-y', `${target.y}px`);
+  }
+  const inkValue = Number.isFinite(Number(region.averageScore)) ? 6 - Number(region.averageScore) : displayScore;
+  impact.style.setProperty('--ink-color', AppInk.color(inkValue, !published));
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  impact.innerHTML = `<span class="rating-map-stamp-face" aria-hidden="true">${AppStamps.markup({ value: displayScore, isPrivate: !published, count, language: state.language, animate: true })}</span>${reducedMotion ? '' : AppInk.glitter(region.cellId || result.cellId || 'local', radiusPixels, Boolean(target.onMap))}<span class="rating-map-stamp-label">${escapeHtml(detail)}</span>`;
+  impact.setAttribute('data-ink-phase', 'stamp');
+  impact.addEventListener('animationend', event => {
+    if (event.animationName === 'stampToGlitter') impact.setAttribute('data-ink-phase', 'settling');
+  });
+  document.body.appendChild(container);
+  const remove = () => {
+    container.remove();
+    window.clearTimeout(timer);
+    window.removeEventListener('scroll', remove);
+    window.removeEventListener('resize', remove);
+    map.off('movestart', remove);
+    if (activeStampCleanup === remove) activeStampCleanup = null;
+  };
+  const timer = window.setTimeout(remove, reducedMotion ? 3400 : 5600);
+  activeStampCleanup = remove;
+  window.addEventListener('scroll', remove, { passive: true, once: true });
+  window.addEventListener('resize', remove, { passive: true, once: true });
+  map.once('movestart', remove);
+}
+let activeStampCleanup = null;
+let pendingMapInkCleanup = null;
+async function showSentInk(button, message = 'Meldung gesendet', score = 3, position = state.userPos, result = {}) {
+  showStatus(message);
+  showSentToast(message);
+  pendingMapInkCleanup?.();
+  const target = mapFeedbackPoint(position, result, button);
+  showMapRatingStamp(score, position, result, target);
+  if (target?.onMap || !position || typeof mapPanel === 'undefined' || !mapPanel) return;
+  // Do not pull the user away from the controls. Replay at the real region when
+  // they bring the map into view; discard stale celebrations after 30 seconds.
+  let idleTimer;
+  const cleanup = () => {
+    window.clearTimeout(idleTimer);
+    window.clearTimeout(expiry);
+    window.removeEventListener('scroll', schedule);
+    window.removeEventListener('resize', schedule);
+    map.off('moveend', schedule);
+    if (pendingMapInkCleanup === cleanup) pendingMapInkCleanup = null;
+  };
+  const reveal = () => {
+    const mapTarget = mapFeedbackPoint(position, result);
+    if (!mapTarget?.onMap) return;
+    cleanup();
+    showMapRatingStamp(score, position, result, mapTarget);
+  };
+  const schedule = () => {
+    window.clearTimeout(idleTimer);
+    idleTimer = window.setTimeout(reveal, 180);
+  };
+  const expiry = window.setTimeout(cleanup, 30000);
+  pendingMapInkCleanup = cleanup;
+  window.addEventListener('scroll', schedule, { passive: true });
+  window.addEventListener('resize', schedule, { passive: true });
+  map.on('moveend', schedule);
+}
+
+function showRatingSentFeedback(button, message = 'Meldung gesendet', score = 3, position = state.userPos, result = {}) {
   if (state.user && state.user.role === 'company') {
     showStatus(message);
     showSentToast(message);
-    return;
+    return Promise.resolve();
   }
-  showSentPigeon(button, message);
+  return showSentInk(button, message, score, position, result);
 }
 
 function debugLog(message) {
@@ -913,6 +1402,15 @@ function pointBetween(start, end, fraction) {
 
 function updateTranslations() {
   document.documentElement.lang = state.language;
+  const english = state.language === 'en';
+  document.getElementById('incidentClose').setAttribute('aria-label',english?'Close':'Schließen');
+  document.querySelector('.mobile-action-dock').setAttribute('aria-label',english?'Quick navigation':'Schnellnavigation');
+  viewSwitcher.setAttribute('aria-label',english?'Rating period':'Bewertungszeitraum');
+  updateDestinationShortcut();
+  locateBtn.setAttribute('aria-label', english ? 'Allow my location and centre the map' : 'Mein Standort freigeben und Karte zentrieren');
+  searchInput.setAttribute('aria-label', english ? 'Search for a place or address' : 'Ort oder Adresse suchen');
+  document.querySelector('label[for="searchInput"]').textContent = english ? 'Search for a place or address' : 'Ort oder Adresse suchen';
+  document.getElementById('map').setAttribute('aria-label', english ? 'Community map with aggregated ratings' : 'Community-Karte mit zusammengefassten Bewertungen');
   document.querySelectorAll('[data-i18n]').forEach((node) => {
     const value = t(node.dataset.i18n);
     if (node.dataset.i18n === 'dangerCallout') {
@@ -925,6 +1423,7 @@ function updateTranslations() {
   updateLocationDisclosure();
   searchInput.placeholder = t('searchPlaceholder');
   languageToggle.innerHTML = state.language === 'de' ? '<span>🇩🇪</span><span>DE</span>' : '<span>🇬🇧</span><span>EN</span>';
+  languageToggle.setAttribute('aria-label', state.language === 'de' ? 'Switch to English' : 'Zu Deutsch wechseln');
   loginButton.textContent = state.user ? state.user.name : 'Login';
   renderViewSwitcher();
   renderLegend();
@@ -938,7 +1437,10 @@ function updateTranslations() {
   renderReportTicker();
   renderCompanyTicker();
   renderAreaSummary();
+  renderGuidanceSearch();
   updateOfflineNotice();
+  updateRatingLocation();
+  refreshMapSize();
 }
 
 function updateSecurityInviteState() {
@@ -949,6 +1451,9 @@ function updateSecurityInviteState() {
 }
 
 function updateFunToggleState() {
+  const question = document.querySelector('.rating-question');
+  if (question) question.textContent = t(state.funMode ? 'funQuestion' : 'ratingQuestion');
+  document.body.classList.toggle('fun-mode-active', state.funMode);
   funToggle.classList.toggle('is-active', state.funMode);
   funToggle.setAttribute('aria-expanded', state.funMode ? 'true' : 'false');
 
@@ -1215,7 +1720,7 @@ function getCurrentPositionOnce() {
     navigator.geolocation.getCurrentPosition(
       (position) => {
         hideLocationHelp();
-        setUserPosition(position.coords.latitude, position.coords.longitude, false);
+        setUserPosition(position.coords.latitude, position.coords.longitude, false, true, true, 'gps');
         resolve(state.userPos);
       },
       (error) => {
@@ -1238,12 +1743,8 @@ async function ensureUserPosition() {
     await loadAreaSummary();
     return position;
   }
-  const center = map.getCenter();
-  setUserPosition(center.lat, center.lng, false, false, false);
-  debugLog(`Standort-Fallback: Kartenmitte ${center.lat.toFixed(5)}, ${center.lng.toFixed(5)}`);
   showStatus(t('mapCenterFallback'));
-  await loadAreaSummary();
-  return state.userPos;
+  return null;
 }
 
 async function showCompanyDangerView() {
@@ -1269,10 +1770,13 @@ async function showCompanyDangerView() {
   showStatus(`${inRadius.length} ${t('companyDangerRadiusShown')}`);
 }
 
+let reportTickerMarkup = '';
 function renderReportTicker() {
-  if (!state.tickerItems.length) {
-    reportTicker.classList.add('hidden');
-    reportTicker.innerHTML = '';
+  const meaningfulItems = state.tickerItems.filter((item) => item.categoryType !== 'summary' || Number(item.count) > 0);
+  if (!meaningfulItems.length) {
+    reportTicker.classList.remove('hidden');
+    reportTicker.innerHTML = '<p class="sidebar-empty-state"><span aria-hidden="true">◌</span><strong>Noch keine aktuellen Community-Bewertungen</strong><small>Sobald genügend Beiträge vorliegen, erscheinen hier die neuesten Entwicklungen.</small></p>';
+    reportTickerMarkup = '';
     return;
   }
 
@@ -1294,22 +1798,26 @@ function renderReportTicker() {
     return item.label || '';
   };
 
-  const repeated = [...state.tickerItems, ...state.tickerItems];
+  const repeated = [...meaningfulItems, ...meaningfulItems];
   reportTicker.classList.remove('hidden');
-  reportTicker.innerHTML = `
+  const markup = `
     <div class="report-ticker-track">
       ${repeated
         .map(
           (item) => `
             <span class="report-chip ${item.isCritical ? 'is-critical' : ''}">
-              <strong>${tickerCategory(item)}</strong>
-              ${item.categoryType === 'summary' ? `<span class="report-time">${t('todayMode')}</span>` : `<span>${item.place || item.message || t('noAreaData')}</span><span class="report-time">${formatDate(item.createdAt)}</span>`}
+              <strong>${escapeHtml(tickerCategory(item))}</strong>
+              ${item.categoryType === 'summary' ? `<span class="report-time">${t('todayMode')}</span>` : `<span>${escapeHtml(item.place || item.message || t('noAreaData'))}</span><span class="report-time">${formatDate(item.createdAt)}</span>`}
             </span>
           `
         )
         .join('')}
     </div>
   `;
+  if (reportTickerMarkup !== markup) {
+    reportTicker.innerHTML = markup;
+    reportTickerMarkup = markup;
+  }
 }
 
 function renderLoginPopover() {
@@ -1386,18 +1894,16 @@ function renderLoginPopover() {
 
 function renderViewSwitcher() {
   viewSwitcher.innerHTML = '';
-  const labels = {
-    today: t('todayMode'),
-    week: t('thisWeek'),
-    month: t('thisMonth'),
-    year: t('thisYear')
-  };
+
 
   viewOptions.forEach((view) => {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `view-button ${state.currentView === view ? 'is-active' : ''}`;
-    button.textContent = labels[view];
+    button.setAttribute('aria-pressed', state.currentView === view ? 'true' : 'false');
+    const periods = state.language==='de' ? ['24 Std.','7 Tage','30 Tage','1 Jahr'] : ['24 h','7 days','30 days','1 year'];
+    button.textContent = periods[viewOptions.indexOf(view)];
+    button.setAttribute('aria-label',button.textContent);
     button.addEventListener('click', () => setView(view));
     viewSwitcher.appendChild(button);
   });
@@ -1405,7 +1911,7 @@ function renderViewSwitcher() {
 
 function renderLegend() {
   legendList.innerHTML = '';
-  [...scoreDefinitions, 6].forEach((score) => {
+  [...scoreDefinitions, ...(IS_PUBLIC_APP ? [] : [6])].forEach((score) => {
     const remaining = state.legendFilter && state.legendFilter.score === score ? state.legendFilter.remaining : 0;
     const item = document.createElement('div');
     item.className = `legend-item ${remaining ? 'is-filtering' : ''}`;
@@ -1414,7 +1920,7 @@ function renderLegend() {
         <span class="legend-swatch legend-${score}" aria-hidden="true"></span>
       </span>
       <span>${score === 6 ? t('tickerScores.6') : t(`scores.${score}`)}</span>
-      <button type="button" class="legend-show-button" data-score="${score}">
+      <button type="button" class="legend-show-button" data-filter-score="${score}" aria-label="${t('showOnMap')}: ${t('scores.'+score)}">
         ${remaining ? `${remaining}s` : t('showOnMap')}
       </button>
     `;
@@ -1422,19 +1928,35 @@ function renderLegend() {
   });
 
   legendList.querySelectorAll('.legend-show-button').forEach((button) => {
-    button.addEventListener('click', () => startLegendFilter(Number(button.dataset.score)));
+    button.addEventListener('click', () => startLegendFilter(Number(button.dataset.filterScore)).catch(() => {
+      showStatus(t('connectionUnavailable'));
+    }));
   });
+}
+
+function moodFace(score) {
+  const mouths = ['M8 18Q16 30 24 18Z', 'M9 19Q16 26 23 19', 'M11 21H21', 'M10 23Q16 17 22 23', 'M9 24Q16 13 23 24'];
+  const eyes = score === 1 ? '<path d="M8 13q3-5 6 0m4 0q3-5 6 0"/>'
+    : '<circle cx="11" cy="13" r="1" /><circle cx="21" cy="13" r="1"/>';
+  return `<svg class="mood-face" aria-hidden="true" width="36" height="36" viewBox="0 0 32 32" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"><circle cx="16" cy="16" r="15" fill="var(--mood)" stroke="none"/>${eyes}<path d="${mouths[score-1]}"/></svg>`;
 }
 
 function renderRatingButtons() {
   ratingButtons.innerHTML = '';
+  const hasPlace = Boolean(state.userPos);
   scoreDefinitions.forEach((score) => {
+    const stars = 6 - score;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = `score-button score-${score}`;
     button.dataset.label = t(`scores.${score}`);
     button.dataset.score = score;
-    button.textContent = score;
+    button.disabled = !hasPlace || state.savingRating || (state.ratingLocks[score] || 0) > Date.now();
+    button.setAttribute('aria-disabled', String(button.disabled));
+    if (!hasPlace) button.title = t('ratingNeedsPlace');
+    const unit = state.language === 'en' ? (stars === 1 ? 'star' : 'stars') : (stars === 1 ? 'Stern' : 'Sterne');
+    button.setAttribute('aria-label', `${t('quickRate')}: ${stars} ${unit} – ${t(`scores.${score}`)}`);
+    button.innerHTML = `${moodFace(score)}<span class="score-stars" aria-hidden="true">${stars}★</span><span class="score-choice-label">${escapeHtml(t(`scores.${score}`))}</span>`;
     button.addEventListener('click', () => submitRating(score));
     ratingButtons.appendChild(button);
   });
@@ -1448,7 +1970,8 @@ function setRatingButtonLocked(score, locked) {
   const button = ratingButtonForScore(score);
   if (!button) return;
   button.classList.toggle('is-sending', locked);
-  button.disabled = locked;
+  button.disabled = locked || state.savingRating || !state.userPos;
+  button.setAttribute('aria-disabled', String(button.disabled));
 }
 
 function lockRatingScore(score) {
@@ -1497,7 +2020,7 @@ async function startLegendFilter(score) {
     clearInterval(state.legendFilter.timerId);
   }
 
-  const data = await api(`/api/legend-filter?score=${score}`);
+  const data = await api(appEndpoint(`/legend-filter?score=${score}`));
   state.legendFilter = {
     score,
     remaining: 10,
@@ -1538,6 +2061,7 @@ function renderFunButtons() {
 }
 
 function renderCompanyTicker() {
+  if (!companyTicker) return;
   const companies = (state.mapData && state.mapData.companies) || [];
   const repeated = [...companies, ...companies];
   companyTicker.innerHTML = `
@@ -1556,21 +2080,53 @@ function renderCompanyTicker() {
   `;
 }
 
+const destinationStatus=document.getElementById('destinationStatus');
+const returnDestination=document.getElementById('returnDestination');
+// One destination in memory only. Never persist GPS or search history.
+let lastDestination=null;
+function updateDestinationShortcut() {
+  const visible=lastDestination && state.locationSource!=='search' && !state.searchResults.length && !searchInput.value;
+  returnDestination.classList.toggle('hidden',!visible);
+  returnDestination.textContent=visible?(state.language==='en'?'↩ Back to ':'↩ Zurück zu ')+(lastDestination.shortLabel || lastDestination.label):'';
+}
+returnDestination.onclick=()=>{ if(lastDestination) chooseDestination(lastDestination); };
+function chooseDestination(result) {
+  lastDestination=result;
+  if(state.legendFilter) stopLegendFilter();
+  const address=result.shortLabel || result.label;
+  setUserPosition(result.lat,result.lng,false,false,true,'search',address);
+  document.getElementById('placeName').title=result.label;
+  searchInput.blur();
+  document.getElementById('placeName').focus({preventScroll:true});
+  if(innerWidth<960 && document.getElementById('overview').getBoundingClientRect().top<55)
+    document.getElementById('overview').scrollIntoView({block:'start'});
+  map.flyTo([result.lat,result.lng],16,{duration:.7,animate:!matchMedia('(prefers-reduced-motion: reduce)').matches});
+  loadAreaSummary().catch(()=>{});
+}
+function labelResult(button,result) {
+  const primary=document.createElement('span');
+  primary.textContent=result.shortLabel || result.label;
+  button.append(primary);
+  const secondary=LocalOrientation.destinationDetail(result);
+  if (secondary) {
+    const detail=document.createElement('small');
+    detail.textContent=secondary;
+    button.append(detail);
+  }
+}
 function renderSearchResults() {
-  searchResults.innerHTML = '';
-  if (!state.searchResults.length) return;
+  const keyFor = result => `${result.lat}:${result.lng}:${result.label}`;
+  const keys = new Set(state.searchResults.map(keyFor));
+  [...searchResults.children].forEach(button => { if (!keys.has(button.dataset.searchKey)) button.remove(); });
   state.searchResults.forEach((result) => {
+    // Bereits sichtbare Treffer bleiben beim Nachladen stabil und behalten ihren Fokus.
+    if ([...searchResults.children].some(button => button.dataset.searchKey === keyFor(result))) return;
     const button = document.createElement('button');
+    button.dataset.searchKey = keyFor(result);
     button.type = 'button';
     button.className = 'search-result-button';
-    button.textContent = result.label;
-    button.addEventListener('click', () => {
-      setUserPosition(result.lat, result.lng, false);
-      map.flyTo([result.lat, result.lng], 16, { duration: 0.6 });
-      state.searchResults = [];
-      renderSearchResults();
-      loadAreaSummary();
-    });
+    labelResult(button,result);
+    button.addEventListener('click', () => chooseDestination(result));
     searchResults.appendChild(button);
   });
 }
@@ -1580,6 +2136,7 @@ async function geocodePlaces(query) {
   const endpoint = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&addressdetails=1&accept-language=${language}&q=${encodeURIComponent(query)}`;
 
   const response = await fetch(endpoint, {
+    signal: AbortSignal.timeout(10000),
     headers: {
       Accept: 'application/json'
     }
@@ -1595,6 +2152,7 @@ async function geocodePlaces(query) {
   return results.map((entry, index) => ({
     id: `geo-${index}-${entry.place_id || entry.osm_id || Date.now()}`,
     label: entry.display_name,
+    shortLabel: LocalOrientation.destinationLabel(entry),
     lat: Number(entry.lat),
     lng: Number(entry.lon)
   })).filter((entry) => Number.isFinite(entry.lat) && Number.isFinite(entry.lng));
@@ -1610,17 +2168,194 @@ function renderAreaSummary() {
     ? `${Math.round(distanceMeters(state.userPos.lat, state.userPos.lng, state.areaData.nearestExcellent.lat, state.areaData.nearestExcellent.lng))} m`
     : t('noData');
   const police = state.areaData.nearestPolice
-    ? `${state.areaData.nearestPolice.name}`
+    ? escapeHtml(state.areaData.nearestPolice.name)
     : t('noData');
   const hospital = state.areaData.nearestHospital
-    ? `${state.areaData.nearestHospital.name}`
+    ? escapeHtml(state.areaData.nearestHospital.name)
     : t('noData');
 
   areaSummary.innerHTML = `
     <div class="summary-box"><strong>${t('nearestExcellent')}</strong><br>${excellent}</div>
     <div class="summary-box"><strong>${t('nearestPolice')}</strong><br>${police}</div>
     <div class="summary-box"><strong>${t('nearestHospital')}</strong><br>${hospital}</div>
+    <div class="summary-box"><button id="loadHelpPlaces" class="ghost-button" type="button">${t('findHelpPlaces')}</button><p class="help-privacy">${t('helpPlacesPrivacy')}</p></div>
   `;
+  document.getElementById('loadHelpPlaces').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    await enrichNearestEmergencyPlaces();
+    button.disabled = false;
+  });
+}
+
+function guidanceTargetData(target = state.guidanceTarget) {
+  if (!state.areaData) return null;
+  if (target === 'excellent') return state.areaData.nearestExcellent || null;
+  if (target === 'police') return state.areaData.nearestPolice || null;
+  if (target === 'hospital') return state.areaData.nearestHospital || null;
+  return null;
+}
+
+function guidanceTargetLabel(target = state.guidanceTarget) {
+  if (target === 'excellent') return t('guidanceBeautiful');
+  if (target === 'police') return t('policeEmergency');
+  if (target === 'hospital') return t('hospitalEmergency');
+  return t('guidanceSearch');
+}
+
+function guidanceTargetAddress(target) {
+  if (!target) return '';
+  return target.address || target.name || target.label || formatCoords(target.lat, target.lng);
+}
+
+function guidanceTargetColor(target = state.guidanceTarget) {
+  if (target === 'police') return '#93c5fd';
+  if (target === 'hospital') return '#fda4af';
+  return '#ffffff';
+}
+
+function guidanceTargetSymbol(target = state.guidanceTarget) {
+  if (target === 'police') return '🛡';
+  if (target === 'hospital') return '✚';
+  return '→';
+}
+
+function renderGuidanceSearch() {
+  if (!guidanceSearchToggle || !guidanceSearchMenu || !guidanceSearchResult) return;
+
+  guidanceSearchToggle.classList.toggle('is-active', Boolean(state.guidanceTarget));
+  guidanceSearchToggle.setAttribute('aria-expanded', guidanceSearchMenu.classList.contains('hidden') ? 'false' : 'true');
+
+  guidanceSearchMenu.querySelectorAll('[data-guidance-target]').forEach((button) => {
+    button.classList.toggle('is-active', button.dataset.guidanceTarget === state.guidanceTarget);
+  });
+
+  if (!state.guidanceTarget) {
+    guidanceSearchResult.classList.add('hidden');
+    guidanceSearchResult.innerHTML = '';
+    return;
+  }
+
+  const target = guidanceTargetData();
+  if (!target || !state.userPos) {
+    guidanceSearchResult.classList.remove('hidden');
+    guidanceSearchResult.innerHTML = `<strong>${guidanceTargetLabel()}</strong><span>${t('guidanceNoTarget')}</span>`;
+    return;
+  }
+
+  const distance = formatDistance(distanceMeters(state.userPos.lat, state.userPos.lng, target.lat, target.lng));
+  guidanceSearchResult.classList.remove('hidden');
+  guidanceSearchResult.innerHTML = `
+    <strong>${guidanceTargetLabel()}</strong>
+    <span>${guidanceTargetAddress(target)}</span>
+    <small>${t('guidanceFromLocation')} · ${distance}</small>
+  `;
+}
+
+async function selectGuidanceTarget(target) {
+  state.guidanceTarget = state.guidanceTarget === target ? '' : target;
+  guidanceSearchMenu.classList.add('hidden');
+
+  if (state.guidanceTarget) {
+    await ensureUserPosition();
+  }
+
+  renderGuidanceSearch();
+  drawGuidance();
+}
+
+function clearGuidanceSearch() {
+  state.guidanceTarget = '';
+  if (guidanceSearchMenu) guidanceSearchMenu.classList.add('hidden');
+  renderGuidanceSearch();
+  drawGuidance();
+}
+
+function emergencyPlaceAddress(tags) {
+  const street = tags['addr:street'];
+  const houseNumber = tags['addr:housenumber'];
+  const postcode = tags['addr:postcode'];
+  const city = tags['addr:city'];
+  const streetLine = [street, houseNumber].filter(Boolean).join(' ');
+  const cityLine = [postcode, city].filter(Boolean).join(' ');
+  return [streetLine, cityLine].filter(Boolean).join(', ');
+}
+
+function normalizeEmergencyElement(element, center) {
+  const tags = element.tags || {};
+  const kind = tags.amenity;
+  const lat = Number(element.lat || (element.center && element.center.lat));
+  const lng = Number(element.lon || (element.center && element.center.lon));
+  if (!['police', 'hospital'].includes(kind) || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const fallbackName = kind === 'police' ? t('police') : t('hospital');
+  const name = tags.name || tags.operator || fallbackName;
+  const address = emergencyPlaceAddress(tags) || name;
+  return {
+    id: `osm-${kind}-${element.type}-${element.id}`,
+    kind,
+    name,
+    address,
+    lat,
+    lng,
+    distance: distanceMeters(center.lat, center.lng, lat, lng)
+  };
+}
+
+function uniqueEmergencyPlaces(places) {
+  const seen = new Set();
+  return places.filter((place) => {
+    const key = `${place.kind}:${place.name}:${place.lat.toFixed(5)}:${place.lng.toFixed(5)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function fetchNearestEmergencyPlaces(center) {
+  const query = `
+    [out:json][timeout:8];
+    (
+      nwr["amenity"~"^(police|hospital)$"](around:20000,${center.lat.toFixed(3)},${center.lng.toFixed(3)});
+    );
+    out center tags;
+  `;
+  const response = await fetch('https://overpass-api.de/api/interpreter', {
+    method: 'POST',
+    signal: AbortSignal.timeout(10000),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    body: `data=${encodeURIComponent(query)}`
+  });
+  if (!response.ok) throw new Error('overpass_failed');
+
+  const payload = await response.json();
+  const places = uniqueEmergencyPlaces(
+    (payload.elements || [])
+      .map((element) => normalizeEmergencyElement(element, center))
+      .filter(Boolean)
+  ).sort((a, b) => a.distance - b.distance);
+
+  return {
+    nearestPolice: places.find((place) => place.kind === 'police') || null,
+    nearestHospital: places.find((place) => place.kind === 'hospital') || null
+  };
+}
+
+async function enrichNearestEmergencyPlaces() {
+  if (!state.userPos || !state.areaData) return;
+  const selected = { ...state.userPos };
+  try {
+    const nearest = await fetchNearestEmergencyPlaces(selected);
+    if (selected.lat !== state.userPos.lat || selected.lng !== state.userPos.lng || !state.areaData) return;
+    if (nearest.nearestPolice) state.areaData.nearestPolice = nearest.nearestPolice;
+    if (nearest.nearestHospital) state.areaData.nearestHospital = nearest.nearestHospital;
+    renderAreaSummary();
+    renderGuidanceSearch();
+    drawGuidance();
+  } catch (error) {
+    debugLog(`OSM-Notfallorte nicht geladen: ${error.message || error}`);
+    showStatus(t('areaUnavailable'));
+  }
 }
 
 function renderCompanyAlertList() {
@@ -1651,7 +2386,8 @@ function renderCompanyAlertList() {
 }
 
 function csvCell(value) {
-  const text = String(value == null ? '' : value);
+  const raw = String(value == null ? '' : value);
+  const text = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
   return /[",\n\r;]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
@@ -1818,35 +2554,51 @@ function renderAuthPanel() {
 }
 
 async function api(path, options = {}) {
-  const { headers = {}, ...rest } = options;
-  const response = await fetch(path, {
-    ...rest,
-    headers: { 'Content-Type': 'application/json', ...headers }
-  });
-  const contentType = response.headers.get('content-type') || '';
-  const payload = contentType.includes('application/json') ? await response.json() : null;
-  if (!response.ok) {
-    if (payload && typeof payload === 'object') {
-      payload.status = response.status;
-      throw payload;
-    }
-    const error = new Error(`HTTP ${response.status}`);
-    error.status = response.status;
+  try {
+    return await AppRequests.requestJson(path, options);
+  } catch (error) {
+    if (error.code === 'request_timeout') error.message = t('requestTimeout');
     throw error;
   }
-  return payload;
 }
 
-function setUserPosition(lat, lng, announce = true, shareLocation = true, showMarker = true) {
+function setUserPosition(lat, lng, announce = true, shareLocation = true, showMarker = true, source = 'map', label = '') {
+  hideLocationHelp();
+  state.pendingFunPos=null;
+  state.areaData=null;
+  areaSummary.replaceChildren();
+  if(state.legendFilter) stopLegendFilter();
   state.userPos = { lat, lng };
+  state.locationSource = source;
+  state.locationLabel = label;
+  if(IS_PUBLIC_APP) document.getElementById('placeName').title='';
+  state.searchRequestId++;
+  state.searchResults=[];
+  renderSearchResults();
+  searchInput.value=source==='search'?label:'';
+  destinationStatus.textContent='';
+  updateDestinationShortcut();
+  updateRatingLocation();
+  renderOrientation();
 
   if (showMarker) {
+    const positionLabel = source === 'gps'
+      ? t('yourPosition')
+      : source === 'search'
+        ? t('ratingLocationSearch')
+        : t('ratingLocationMap');
+    const positionIcon = iconHtml(
+      `<div class="user-location-marker" aria-label="${positionLabel}"><span class="user-location-pulse"></span><span class="user-location-dot"></span></div>`,
+      'user-marker',
+      [46, 46],
+      [23, 23]
+    );
     if (!userMarker) {
       userMarker = L.marker([lat, lng], {
-        icon: iconHtml('<div class="user-badge-marker">📍</div>', 'user-marker', [46, 46], [23, 23])
+        icon: positionIcon
       }).addTo(layers.people);
     } else {
-      userMarker.setLatLng([lat, lng]);
+      userMarker.setLatLng([lat, lng]).setIcon(positionIcon);
     }
   }
 
@@ -1854,7 +2606,7 @@ function setUserPosition(lat, lng, announce = true, shareLocation = true, showMa
     showStatus(formatCoords(lat, lng));
   }
   drawGuidance();
-  const mayShareCompanyLocation = state.user && state.user.role === 'company' && state.shareCompanyLocation;
+  const mayShareCompanyLocation = source === 'gps' && state.user && state.user.role === 'company' && state.shareCompanyLocation;
   if (shareLocation && state.token && mayShareCompanyLocation) {
     api('/api/location', {
       method: 'POST',
@@ -1876,9 +2628,10 @@ function setUserPosition(lat, lng, announce = true, shareLocation = true, showMa
 
 function centerOnUser(lat, lng) {
   state.followUser = true;
-  map.setView([lat, lng], Math.max(map.getZoom(), 16), { animate: true });
+  const animate=!matchMedia('(prefers-reduced-motion: reduce)').matches;
+  map.setView([lat, lng], Math.max(map.getZoom(), 16), { animate });
   refreshMapSize();
-  if (mapPanel) mapPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (mapPanel && !IS_PUBLIC_APP) mapPanel.scrollIntoView({ behavior: animate?'smooth':'auto', block: 'start' });
 }
 
 function initialsForName(name) {
@@ -1897,8 +2650,14 @@ function drawGuidance() {
 
   if (!state.userPos || !state.areaData) return;
 
-  if (state.areaData.nearestExcellent) {
-    drawArrowRoute(state.userPos, state.areaData.nearestExcellent, '#ffffff', '→');
+  const selectedTarget = guidanceTargetData();
+  if (selectedTarget) {
+    drawArrowRoute(
+      state.userPos,
+      selectedTarget,
+      guidanceTargetColor(),
+      guidanceTargetSymbol()
+    );
   }
 
   if (state.emergencyMode) {
@@ -1926,21 +2685,528 @@ function drawArrowRoute(start, end, color, symbol) {
   ).addTo(state.emergencyMode && symbol !== '→' ? layers.emergency : layers.arrows);
 
   const rotation = bearingDeg(start, end);
-  [0.25, 0.5, 0.75].forEach((fraction) => {
-    const point = pointBetween(start, end, fraction);
-    L.marker([point.lat, point.lng], {
-      icon: iconHtml(
-        `<div class="arrow-badge" style="transform: rotate(${rotation}deg); border-color:${color}; color:${color}">${symbol}</div>`,
-        'arrow-marker',
-        [32, 32],
-        [16, 16]
-      )
-    }).addTo(state.emergencyMode && symbol !== '→' ? layers.emergency : layers.arrows);
+  const point = pointBetween(start, end, 0.54);
+  L.marker([point.lat, point.lng], {
+    icon: iconHtml(
+      `<div class="arrow-badge" style="transform: rotate(${rotation}deg); border-color:${color}; color:${color}">${symbol}</div>`,
+      'arrow-marker',
+      [34, 34],
+      [17, 17]
+    )
+  }).addTo(state.emergencyMode && symbol !== '→' ? layers.emergency : layers.arrows);
+}
+
+const weatherLayer = L.layerGroup().addTo(map);
+let weatherSnapshot, weatherPending=false, weatherKey='', weatherTimer;
+async function loadWeather() {
+  if (!IS_PUBLIC_APP || weatherPending || document.hidden || !navigator.onLine) return;
+  weatherPending=true;
+  try {
+    weatherSnapshot=await api(appEndpoint('/weather'),{cache:'no-store',timeoutMs:49000});
+  } catch {
+    weatherSnapshot=weatherSnapshot ? {...weatherSnapshot,status:'stale'} : {status:'unavailable'};
+  } finally {
+    weatherPending=false;
+    renderWeather();
+  }
+}
+function renderWeather(reports=LocalOrientation.activeWarnings(warningFeed,Date.now()) || []) {
+  if (!IS_PUBLIC_APP) return;
+  const en=state.language==='en', now=Date.now();
+  const panel=document.getElementById('weatherItems');
+  const info=document.getElementById('weatherStatus');
+  const demo=document.getElementById('sourceDemo');
+  const center=state.userPos || map.getCenter();
+  const data=weatherSnapshot;
+  const available=navigator.onLine && data?.timestamp && now-data.timestamp<600000;
+  const current=available ? data.alerts.filter(a=>a.end>now && WeatherAreas.covers(a,center)) : [];
+  const priority=['Extreme','Severe','Moderate','Minor'];
+  current.sort((a,b)=>Number(a.start>now)-Number(b.start>now)||priority.indexOf(a.severity)-priority.indexOf(b.severity));
+  clearTimeout(weatherTimer);
+  if (available) {
+    const next=Math.min(data.timestamp+600000,...current.map(a=>a.start>now?a.start:a.end));
+    weatherTimer=setTimeout(()=>renderWeather(),Math.max(1,next-now));
+  }
+  const point=state.userPos?(en?'Selected place':'Gewählter Ort'):(en?'Map centre':'Kartenmitte');
+  const time=available ? new Date(data.timestamp).toLocaleTimeString(en?'en-GB':'de-DE',{hour:'2-digit',minute:'2-digit'}) : '';
+  const stale=data?.status==='stale';
+  const caption=!available ? (!data && navigator.onLine ? (en?'Loading weather…':'Wetterdaten werden geladen …') :
+    (en?'Weather data unavailable':'Wetterdaten nicht verfügbar')) :
+    (stale?(en?'Update failed · ':'Abruf fehlgeschlagen · '):'')+point+' · '+time+' · '+
+    (current.length ? current.length+(en?' weather alert(s)':current.length===1?' Wetterwarnung':' Wetterwarnungen') :
+      (en?'No matching weather alert':'Keine passende Wetterwarnung'));
+  const linked=current.map(a=>!stale && reports.some(r=>WeatherAreas.matches(a,r)));
+  const key=JSON.stringify([en,caption,current.map(a=>[a.id,a.start>now]),linked,previewPoint?.count,!!previewPoint,available?data.timestamp:null]);
+  if (key===weatherKey) return;
+  weatherKey=key;
+  const opened=new Set([...panel.querySelectorAll('details[open]')].map(e=>e.dataset.id));
+  weatherLayer.clearLayers();
+  panel.replaceChildren();
+  const link=document.createElement('a');
+  link.href='https://www.dwd.de/DE/wetter/warnungen_gemeinden/warnWetter_node.html';
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+  link.textContent='© DWD ↗';
+  info.replaceChildren(link,' · '+caption);
+  info.classList.toggle('weather-issue',!!stale || !available);
+  current.forEach((a,i)=>{
+    const details=document.createElement('details');
+    details.dataset.id=a.id;
+    details.open=opened.has(a.id);
+    const future=a.start>now;
+    const color=future?'#655493':({Extreme:'#86125e',Severe:'#ae2443',Moderate:'#a9470a'}[a.severity] || '#875c09');
+    details.style.setProperty('--tone',color);
+    const summary=document.createElement('summary');
+    summary.textContent=(future?(en?'Upcoming · ':'Ab später · '):'')+a.title+
+      (linked[i]?(en?' · Community report nearby':' · Auch Community-Hinweis im Gebiet'):'');
+    details.append(summary);
+    const lines=[formatDate(a.start)+' – '+formatDate(a.end),a.description,a.instruction];
+    if (linked[i]) lines.push(en?'Community weather report in the same area and time window.':'Auch ein geprüfter Unwetterhinweis im selben Gebiet und Zeitraum. Kein Nachweis desselben Ereignisses.');
+    lines.push('Deutscher Wetterdienst · '+(a.license||'DWD'));
+    for (const text of lines.filter(Boolean)) {
+      const p=document.createElement('p');
+      p.textContent=text;
+      details.append(p);
+    }
+    panel.append(details);
+    if (!future) L.geoJSON({type:'MultiPolygon',coordinates:a.polygons},{
+      interactive:false,style:{color,weight:1.5,dashArray:'6 5',fillOpacity:.07/current.length}
+    }).addTo(weatherLayer);
+  });
+  demo.classList.toggle('hidden',!previewPoint);
+  if (previewPoint) {
+    const examples=WeatherAreas.simulation(previewPoint,now);
+    const sample={...previewPoint,createdAt:new Date(now).toISOString()};
+    const picker=document.createElement('select');
+    picker.setAttribute('aria-label',en?'Simulated event':'Simuliertes Ereignis');
+    const categories=['outage','emergency','flood','accident'];
+    const labels=en?['Power outage','Major incident','Flood','Accident']:['Stromausfall','Großereignis','Hochwasser','Unfall'];
+    categories.forEach((value,i)=>picker.add(new Option(labels[i],value)));
+    picker.value=demo.querySelector('select')?.value || 'outage';
+    const result=document.createElement('span');
+    result.setAttribute('role','status');
+    picker.onchange=()=>{
+      const match=examples.find(a=>WeatherAreas.matches(a,{...sample,category:picker.value}));
+      result.textContent=match?(en?'Matches: ':'Treffer: ')+match.source:(en?'No match':'Keine Übereinstimmung');
+    };
+    demo.replaceChildren(en?'Simulation only · ':'Nur Simulation · ',picker,' ',result);
+    picker.onchange();
+  } else {
+    demo.replaceChildren();
+  }
+}
+
+const warningLayer = L.layerGroup().addTo(map);
+const historyLayer = L.layerGroup().addTo(map);
+const historyPanel = document.getElementById('incidentHistory');
+let historySignature = '';
+function renderHistory() {
+  if (!historyPanel) return;
+  const rows = document.getElementById('historyRows');
+  const en = state.language === 'en';
+  const history = navigator.onLine && LocalOrientation.activeWarnings(warningFeed,Date.now()) && warningFeed?.history;
+  const range=document.getElementById('historyRange');
+  range.setAttribute('aria-label',en?'History period':'Zeitraum im Verlauf');
+  for(const opt of range.options) {
+    const text=opt.value+(en?' days':' Tage');
+    if(opt.textContent!==text) opt.textContent=text;
+  }
+  const visible = history ? LocalOrientation.historyInRange(history,range.value,p=>map.getBounds().contains([p.lat,p.lng])) : [];
+  const total=visible.reduce((sum,p)=>sum+p.count,0);
+  document.getElementById('historyCount').textContent=history ?
+    total+(en?(total===1?' event':' events'):(total===1?' Ereignis':' Ereignisse'))+' · '+range.selectedOptions[0].textContent : (en?'Unavailable':'Nicht abrufbar');
+  const signature = JSON.stringify([historyPanel.open,en,!!history,visible,range.value]);
+  if (signature === historySignature) return;
+  historySignature = signature;
+  historyLayer.clearLayers();
+  rows.replaceChildren();
+  if (!historyPanel.open) return;
+  if (!history) { rows.textContent = en?'History unavailable':'Verlauf nicht verfügbar'; return; }
+  if (!visible.length) {
+    rows.textContent = en?'No past reports here. Zoom out for a wider area.':'Hier liegen keine früheren Meldungen vor. Für mehr Umgebung herauszoomen.';
+    return;
+  }
+  const areas = new Map();
+  for (const p of visible) {
+    const key = p.lat+':'+p.lng;
+    if (!areas.has(key)) areas.set(key,{...p,number:areas.size+1});
+    const area = areas.get(key);
+    area.ageWeeks = Math.min(area.ageWeeks,p.ageWeeks);
+    const month = new Date(p.month+'-01T12:00Z').toLocaleDateString(en?'en':'de',{month:'long',year:'numeric',timeZone:'UTC'});
+    const label = month+' · '+p.count+' × '+incidentTitle(p.category);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label+' · '+(en?'Area ':'Bereich ')+area.number+' ↗';
+    button.onclick = () => {
+      map.setView([p.lat,p.lng],15,{animate:false});
+      mapPanel.scrollIntoView({block:'center'});
+      L.popup().setLatLng([p.lat,p.lng]).setContent(escapeHtml(t('historyTitle'))+'<br>'+escapeHtml(label)).openOn(map);
+    };
+    rows.append(button);
+  }
+  for (const area of areas.values()) {
+    const fade = AppInk.freshness(Date.now()-area.ageWeeks*7*86400000);
+    L.circle([area.lat,area.lng], {renderer:inkRenderer,className:'history-area',radius:395,color:'#7452a5',weight:1,dashArray:'4 5',opacity:.5*fade,fillOpacity:.18*fade,interactive:false}).addTo(historyLayer);
+    L.marker([area.lat,area.lng],{interactive:false,keyboard:false,icon:iconHtml('<span>'+area.number+'</span>','history-number',[26,26],[13,13])}).addTo(historyLayer);
+  }
+}
+historyPanel?.addEventListener('toggle', renderHistory);
+document.getElementById('historyRange')?.addEventListener('change',renderHistory);
+const moodLayer = L.layerGroup().addTo(map);
+let warningFeed = null;
+let previewPoint = null;
+let warningPending = false;
+let warningExpiry;
+let gpsUncertainty = 0;
+
+function incidentTitle(category) {
+  return t(({other:'otherIncident',emergency:'majorIncident'})[category] || category);
+}
+function renderOrientation() {
+  if (!IS_PUBLIC_APP) return;
+  renderHistory();
+  const en = state.language === 'en';
+  const pos = state.userPos;
+  const placeName=document.getElementById('placeName');
+  placeName.textContent=state.locationLabel || (pos ? (state.locationSource==='gps'?t('locateMe'):(en?'Selected point':'Kartenpunkt')):(en?'Map centre':'Kartenmitte'));
+  const uncertainty = state.locationSource === 'gps' ? gpsUncertainty : 0;
+  const distance = p => distanceMeters(pos.lat, pos.lng, p.lat, p.lng);
+  const mood = document.getElementById('areaMood');
+  const summary = document.getElementById('warningSummary');
+  const status = document.getElementById('warningStatus');
+  const preview = document.getElementById('previewWarning');
+  moodLayer.clearLayers();
+  mood.classList.toggle('hidden', !pos);
+  if (pos) {
+    const available = !state.mapUnavailable && !state.legendFilter && navigator.onLine;
+    const {local, poorer} = LocalOrientation.impressions(available ? state.mapData?.cells || [] : [], distance);
+    const reliable = local && uncertainty <= Math.min(175,local.radius);
+    const color = reliable ? AppInk.color(6 - local.averageScore) : '#758597';
+    L.circle(reliable ? [local.lat,local.lng] : [pos.lat,pos.lng], {radius:reliable ? local.radius : 175, color, weight:1.5,
+      dashArray:'4 6', fillOpacity:reliable ? .09 * AppInk.freshness(local.lastReportAt) : .035, interactive:false}).addTo(moodLayer);
+    mood.style.setProperty('--mood-tone',color);
+    let text = reliable ? (en ? 'Local impression ' : 'Eindruck vor Ort ') +
+      LocalOrientation.stars(local.averageScore).toLocaleString(en?'en':'de',{maximumFractionDigits:1}) + ' ★ · ' + local.count + (en?' ratings':' Bewertungen')
+      : (en?'No reliable local rating':'Keine belastbare Bewertung vor Ort');
+    if (uncertainty > 175) text = en ? 'Location is approximate' : 'Standort nur ungefähr bekannt';
+    if (poorer && uncertainty < Math.min(175, poorer.distance - poorer.radius)) {
+      text += ' · ' + (en?'Low ratings to the ':'Schwach bewertet im ') +
+        LocalOrientation.direction(bearingDeg(pos,poorer),en) + ' (~' + Math.round(poorer.distance/10)*10 + ' m)';
+    }
+    if (!available) text = en ? 'Local overview unavailable' : 'Umgebungsübersicht derzeit nicht verfügbar';
+    else if (!state.mapData) text=en?'Loading ratings…':'Bewertungen werden geladen …';
+    const own = state.privatePendingRatings.find(p => distance(p) < 10);
+    if (own && !local && !state.legendFilter) {
+      const tone = own.score < 3 ? '↗ positiv' : own.score > 3 ? '↘ negativ' : '→ neutral';
+      mood.textContent = en ? 'Only you · Your impression '+tone.replace(/(positiv|negativ)$/,'$1e')+' · No group trend yet'
+        : 'Nur du · Dein Eindruck '+tone+' · Noch kein gemeinsamer Trend';
+    } else mood.textContent = (state.demoMode ? 'Demo · ' : '') + text + (reliable?(en?' · Subjective, no forecast':' · Subjektiv, keine Prognose'):'');
+  }
+  const active = navigator.onLine && LocalOrientation.activeWarnings(warningFeed, Date.now());
+  clearTimeout(warningExpiry);
+  if (active) {
+    const deadline = Math.min(Date.parse(warningFeed.issuedAt)+120001,...active.map(p=>Date.parse(p.expiresAt)));
+    warningExpiry = setTimeout(renderOrientation,Math.max(1,deadline-Date.now()));
+  }
+  if (!state.demoMode || active?.length || !navigator.onLine) previewPoint = null;
+  preview.classList.toggle('hidden', !state.demoMode || !!active?.length || !navigator.onLine);
+  preview.textContent = previewPoint ? (en?'End demo':'Demo beenden') : (en?'Preview warning':'Warnung testen');
+  document.getElementById('previewMore').classList.toggle('hidden',!previewPoint);
+  const center=pos || map.getCenter();
+  const near=p=>distanceMeters(center.lat,center.lng,p.lat,p.lng)<=2000;
+  const countNear=active ? active.filter(near).length : 0;
+  status.textContent = !active ? (en?'Community reports unavailable':'Community-Hinweise nicht abrufbar')
+    : countNear===0 ? (en?'No community reports within 2 km':'Keine Community-Hinweise im Umkreis von 2 km')
+    : countNear + (en?(countNear===1?' community report':' community reports')+' within 2 km':(countNear===1?' Community-Hinweis':' Community-Hinweise')+' im Umkreis von 2 km');
+  renderWeather(active || []);
+  const warnings = previewPoint ? [previewPoint] : (active || []).filter(p=>near(p)||map.getBounds().contains([p.lat,p.lng]));
+  warningLayer.clearLayers();
+  summary.classList.toggle('hidden', !warnings.length);
+  if (!warnings.length) { summary.replaceChildren(); return; }
+  const wide = map.getZoom() <= 13;
+  const rows = [...warnings].sort((a,b) => pos ? distance(a)-distance(b) : Date.parse(b.createdAt)-Date.parse(a.createdAt));
+  const buttons = [];
+  for (const p of rows) {
+    const demo = p === previewPoint;
+    const count = p.count || 1;
+    const level = Math.min(5,count)-1;
+    const label = p.preliminary ? (en?'Unverified · Possible major emergency · Approximate area · ':'Ungeprüft · Mögliche schwere Gefahrenlage · Ungefährer Bereich · ')+formatDate(p.createdAt) :
+      demo ? (en?'DEMO · Fictional reports: ':'DEMO · Simulierte Meldungen: ')+count :
+      incidentTitle(p.category) + ' · ' + p.source + ' · ' + count +
+      (en?' confirmed report(s)':' bestätigte '+(count===1?'Meldung':'Meldungen')) +
+      (en?' · Reviewed ':' · Geprüft ') + formatDate(p.reviewedAt || p.createdAt) +
+      (en?' · Display until ':' · Anzeige bis ') + formatDate(p.expiresAt);
+    const metres = pos && distance(p);
+    const angle = !p.preliminary && pos && metres > 100+uncertainty ? bearingDeg(pos,p) : null;
+    const arrow = angle === null ? '' : `<span aria-hidden="true" style="transform:rotate(${angle}deg)">↑</span>`;
+    const direction = angle === null ? '' : ' · ' + LocalOrientation.direction(angle,en) + ' · ' +
+      (metres < 1000 ? Math.round(metres/10)*10+' m' : (metres/1000).toLocaleString(en?'en':'de',{maximumFractionDigits:1})+' km');
+    const size = (wide ? 52 : 38) + 4*level;
+    if (p.preliminary) {
+      L.circle([p.lat,p.lng],{radius:500,color:'#a35a00',dashArray:'5 6',fillOpacity:.12,interactive:false})
+        .addTo(warningLayer).bindPopup(escapeHtml(label));
+      L.marker([p.lat,p.lng],{title:label,zIndexOffset:1900,icon:iconHtml('<b>?</b>','warning-pin preliminary',[40,40],[20,20])})
+        .addTo(warningLayer).bindPopup(escapeHtml(label));
+    } else L.marker([p.lat,p.lng], {zIndexOffset:2000, title:label,
+      icon:iconHtml(`<b>${demo?'Demo':'!'}</b>${count>1?'<small>'+Number(count)+'</small>':''}`, 'warning-pin intensity-'+level+(demo?' mock':''), [size,size],[size/2,size/2])
+    }).addTo(warningLayer).bindPopup(escapeHtml(label));
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = p.preliminary?'preliminary':'intensity-'+level;
+    button.innerHTML = arrow + '<strong>'+escapeHtml(label+direction)+'</strong>';
+    button.onclick = () => {
+      map.setView([p.lat,p.lng], p.preliminary?14:Math.max(15,map.getZoom()), {animate:false});
+      mapPanel.scrollIntoView({block:'center'});
+    };
+    buttons.push(button);
+  }
+  summary.classList.toggle('preliminary-only',rows.every(p=>p.preliminary));
+  summary.classList.toggle('mock',!!previewPoint);
+  summary.classList.toggle('wide',wide);
+  const hint = document.createElement('small');
+  hint.textContent = pos ? (en?'From selected point to reported location · not a route':'Vom gewählten Ort zum Meldeort · keine Wegempfehlung') :
+    (en?'Select a place for direction':'Für die Richtung zuerst einen Ort wählen');
+  if(rows.every(p=>p.preliminary)) hint.textContent=en?'Single reports · Not officially confirmed':'Einzelhinweise · Keine amtliche Bestätigung';
+  else if (!previewPoint) hint.textContent += en?' · Size reflects report count, not severity.':' · Größe zeigt die Anzahl der Hinweise, nicht die Gefahrenstufe.';
+  if (summary.innerHTML !== [...buttons,hint].map(el=>el.outerHTML).join('')) summary.replaceChildren(...buttons,hint);
+}
+
+async function refreshWarnings() {
+  if (!IS_PUBLIC_APP || warningPending) return;
+  warningPending = true;
+  try {
+    warningFeed = await api(appEndpoint('/warnings'), {cache:'no-store', timeoutMs:6000});
+  } catch { warningFeed = null; }
+  finally { warningPending = false; renderOrientation(); }
+}
+
+if (IS_PUBLIC_APP) {
+  const dialog = document.getElementById('incidentDialog');
+  map.on('moveend',renderOrientation);
+  window.addEventListener('online',loadWeather);
+  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) void loadWeather(); });
+  setInterval(loadWeather,120000);
+  void loadWeather();
+  const form = document.getElementById('incidentForm');
+  const result = document.getElementById('incidentResult');
+  const openButton = document.getElementById('incidentOpen');
+  const place = document.getElementById('incidentPlace');
+  const locate = document.getElementById('incidentLocate');
+  const query = document.getElementById('incidentQuery');
+  const matches = document.getElementById('incidentMatches');
+  const find = document.getElementById('incidentFind');
+  const send = form.querySelector('button[type=submit]');
+  const localText = (de,en) => state.language==='en' ? en : de;
+  const feedback=document.getElementById('incidentFeedback');
+  const publication=document.getElementById('publicationHint');
+  const categories=document.querySelector('#incidentCategories .category-choices');
+  const icons={
+    accident:'M3 16v-5l3-6h12l3 6v5H3Zm0-5h18M6 16v3m12-3v3M7 13v1m10-1v1',
+    fire:'M12 22c-8 0-10-9-5-14l2 4c3-4 3-7 2-10 10 5 13 20 1 20Z',
+    outage:'M13 2 4 14h7l-1 8 10-13h-8Z',
+    weather:'M6 15a5 5 0 0 1 0-10 7 7 0 0 1 13 3 4 4 0 0 1-1 8M9 14l-2 5m7-5-3 8',
+    obstruction:'M3 8h18v7H3zM6 15v5m12-5v5M5 15l4-7m1 7 4-7m1 7 4-7',
+    other:'M4 12h1m6 0h1m6 0h1',
+    emergency:'M12 3 1 21h22ZM12 10v4m0 3v.3'
+  };
+  for(const [category,path] of Object.entries(icons)){
+    const label=document.createElement('label');
+    const input=document.createElement('input');
+    input.type='radio';
+    input.name='category';
+    input.required=true;
+    input.value=category;
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    icon.setAttribute('viewBox','0 0 24 24');
+    icon.setAttribute('aria-hidden','true');
+    const stroke=document.createElementNS(icon.namespaceURI,'path');
+    stroke.setAttribute('d',path);
+    icon.append(stroke);
+    const title=document.createElement('span');
+    title.dataset.i18n=({emergency:'majorIncident',other:'otherIncident'})[category] || category;
+    title.textContent=incidentTitle(category);
+    label.append(input,icon,title);
+    categories.append(label);
+  }
+  let incidentPosition, mapChoice, request = 0;
+  function updateIncident() {
+    const category=form.elements.category.value;
+    const urgent=category==='emergency';
+    publication.classList.toggle('urgent',urgent);
+    publication.textContent=!category?'':urgent
+      ?localText('Sofort als ungeprüfter Hinweis sichtbar: ungefährer Bereich und Uhrzeit, bis zu 1 Stunde.','Immediately visible as unverified: approximate area and time, up to 1 hour.')
+      :localText('Erst nach Prüfung sichtbar.','Visible only after review.');
+    feedback.textContent=!incidentPosition?localText('Bitte Ort festlegen.','Choose a location.')
+      :!category?localText('Bitte Ereignis auswählen.','Choose an incident.')
+      :!form.elements.witnessed.checked?localText('Bitte eigene Beobachtung bestätigen.','Confirm that you witnessed this.'):'';
+    send.disabled=!!feedback.textContent || openButton.disabled;
+  }
+  form.addEventListener('change',updateIncident);
+  categories.addEventListener('change',()=>{form.elements.witnessed.checked=false;});
+  function resetPlace(message='') {
+    request++;
+    incidentPosition = null;
+    form.elements.witnessed.checked = false;
+    updateIncident();
+    find.disabled = false;
+    locate.disabled = false;
+    matches.replaceChildren();
+    place.textContent = message;
+    return request;
+  }
+  function choosePlace(point,label) {
+    resetPlace(label);
+    incidentPosition = {lat:point.lat,lng:point.lng};
+    updateIncident();
+  }
+  async function locateIncident(automatic) {
+    const id = resetPlace();
+    if (automatic) {
+      try {
+        const permission = await navigator.permissions.query({name:'geolocation'});
+        if (permission.state !== 'granted' || id !== request || !dialog.open) return;
+      } catch { return; }
+    }
+    const failed = () => {
+      if (id === request && dialog.open) resetPlace(localText('Standort nicht genau genug oder nicht verfügbar. Bitte Straße suchen.','Location unavailable or imprecise. Please search by street.'));
+    };
+    if (!navigator.geolocation) return failed();
+    locate.disabled = true;
+    place.textContent = t('locating');
+    navigator.geolocation.getCurrentPosition(({coords}) => {
+      if (request !== id || !dialog.open) return;
+      if (!(coords.accuracy <= 175)) return failed();
+      const point = {lat:coords.latitude,lng:coords.longitude};
+      choosePlace(point,t('locateMe')+' · ±'+Math.ceil(coords.accuracy)+' m · '+formatCoords(point.lat,point.lng));
+    },failed,{...GEOLOCATION_OPTIONS,maximumAge:15000});
+  }
+  function changeOrigin() {
+    resetPlace();
+    const mode = form.elements.origin.value;
+    locate.classList.toggle('hidden',mode !== 'gps');
+    document.getElementById('incidentSearch').classList.toggle('hidden',mode !== 'street');
+    if (mode === 'gps') void locateIncident(true);
+    if (mode === 'map' && mapChoice) choosePlace(mapChoice,mapChoice.label);
+    if (mode === 'street') query.focus();
+  }
+  form.querySelectorAll('[name=origin]').forEach(radio=>radio.onchange=changeOrigin);
+  locate.onclick = () => locateIncident(false);
+  query.oninput = () => resetPlace();
+  query.onkeydown = event => {
+    if (event.key === 'Enter') { event.preventDefault(); find.click(); }
+  };
+  find.onclick = async () => {
+    const term = query.value.trim();
+    if (!term) { query.focus(); return; }
+    const id = resetPlace(t('searching'));
+    find.disabled = true;
+    const seen = new Set();
+    const add = entries => {
+      if (id !== request || !dialog.open) return;
+      for (const point of entries) {
+        if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng) || seen.has(point.label)) continue;
+        seen.add(point.label);
+        const option = document.createElement('button');
+        option.type = 'button';
+        labelResult(option,point);
+        option.onclick = () => {
+          if (id !== request) return;
+          query.value = point.shortLabel || point.label;
+          choosePlace(point,query.value);
+          (categories.querySelector(':checked') || categories.querySelector('input')).focus();
+        };
+        matches.append(option);
+      }
+      if (seen.size) place.textContent = localText('Bitte passenden Treffer auswählen.','Select the matching address.');
+    };
+    const calls = await Promise.allSettled([
+      api(appEndpoint('/search?q='+encodeURIComponent(term)),{timeoutMs:3500}).then(data=>add(data.results)),
+      geocodePlaces(term).then(add)
+    ]);
+    if (id !== request || !dialog.open) return;
+    find.disabled = false;
+    if (!seen.size) place.textContent = calls.some(c=>c.status==='rejected')
+      ? localText('Suche eingeschränkt. Bitte erneut versuchen oder Kartenort wählen.','Search unavailable. Try again or use the map.') : t('noSearchResults');
+  };
+  dialog.onclose = () => { form.reset(); resetPlace(); mapChoice = null; };
+  openButton.onclick = () => {
+    result.textContent = '';
+    if (previewPoint) {
+      result.textContent = localText('Bitte zuerst die Demo beenden.','End demo first.');
+      return;
+    }
+    mapChoice = state.userPos && state.locationSource !== 'gps' ? {...state.userPos,label:state.locationLabel || ratingLocationText.textContent+' · '+formatCoords(state.userPos.lat,state.userPos.lng)} : null;
+    document.getElementById('incidentMapOption').classList.toggle('hidden',!mapChoice);
+    form.reset();
+    document.getElementById('incidentPrivacy').open=false;
+    query.placeholder = localText('Straße, Nr., Ort','Street, no., town');
+    query.setAttribute('aria-label',query.placeholder);
+    dialog.showModal();
+    changeOrigin();
+    dialog.scrollTop = 0;
+  };
+  document.getElementById('incidentCancel').onclick = () => dialog.close();
+  document.getElementById('incidentClose').onclick = () => dialog.close();
+  dialog.oncancel=event=>{if(openButton.disabled)event.preventDefault();};
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!dialog.open || openButton.disabled || !incidentPosition || !form.checkValidity()) return;
+    const en = state.language==='en';
+    const body = JSON.stringify({...incidentPosition,category:form.elements.category.value,witnessed:form.elements.witnessed.checked});
+    openButton.disabled = true;
+    for (const control of form.elements) {
+      if (!control.disabled) {
+        control.dataset.sending='true';
+        control.disabled=true;
+      }
+    }
+    send.textContent=en?'Sending…':'Wird gesendet…';
+    try {
+      const response=await api(appEndpoint('/incident'),{method:'POST',body});
+      dialog.close();
+      void refreshWarnings();
+      result.textContent = response.preliminary ? (en?'Submitted. May appear as unverified.':'Gesendet. Kann als ungeprüfter Hinweis erscheinen.') : en?'Pending review. Not published.':'Zur Prüfung gespeichert. Noch nicht veröffentlicht.';
+    } catch (error) {
+      feedback.textContent = error.status===429 ? (en?'Similar report or limit reached.':'Ähnlicher Hinweis liegt vor oder Limit erreicht.')
+        : (en?'Receipt not confirmed. Check your connection.':'Eingang nicht bestätigt. Bitte Verbindung prüfen.');
+      feedback.scrollIntoView({block:'nearest'});
+    } finally {
+      for (const control of form.querySelectorAll('[data-sending]')) {
+        control.disabled=false;
+        delete control.dataset.sending;
+      }
+      openButton.disabled = false;
+      send.textContent=t('incidentSend');
+      if(!dialog.open) openButton.focus({preventScroll:true});
+    }
+  };
+  document.getElementById('previewMore').onclick = () => {
+    if (!previewPoint) return;
+    previewPoint.count = (previewPoint.count || 1)+1;
+    renderOrientation();
+    document.getElementById('warningSummary').scrollIntoView({block:'nearest'});
+  };
+  document.getElementById('previewWarning').onclick = () => {
+    if (previewPoint) previewPoint = null;
+    else {
+      map.closePopup();
+      const start = state.userPos || map.getCenter();
+      const [lat,lng] = offsetLatLng(start.lat,start.lng,520,720);
+      previewPoint = {lat,lng};
+      map.setView([start.lat,start.lng],12,{animate:false});
+    }
+    renderOrientation();
+    if (previewPoint) document.getElementById('warningSummary').scrollIntoView({block:'nearest'});
+  };
+  window.addEventListener('offline', () => { warningFeed = null; renderOrientation(); });
+  window.addEventListener('online', refreshWarnings);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { renderOrientation(); void refreshWarnings(); }
   });
 }
 
 function renderMap() {
-  layers.cells.clearLayers();
+  renderOrientation();
   layers.effects.clearLayers();
   layers.alerts.clearLayers();
   layers.dangerView.clearLayers();
@@ -1952,39 +3218,55 @@ function renderMap() {
   state.cellCircles = [];
 
   const data = (state.legendFilter && state.legendFilter.data) || state.mapData;
-  if (!data) return;
-  data.cells.forEach((cell) => {
-    const displayScore = Number(cell.averageScore.toFixed(1));
-    const markerUi = markerContent(cell, displayScore);
-    const cloudMarker = L.marker(ratingCloudAnchor(cell), {
-      icon: ratingCloudIcon(cell),
-      interactive: false,
-      keyboard: false
-    }).addTo(layers.effects);
-    state.cellCircles.push(cloudMarker);
-
-    const marker = L.marker(ratingCloudAnchor(cell), {
-      icon: iconHtml(
-        `<div class="cell-bubble ${markerUi.className} ${cell.averageScore <= 1.5 ? 'cell-excellent' : ''} ${cell.averageScore >= 4.5 ? 'cell-danger' : ''}" style="background:${scoreColor(cell.averageScore)}cc; color:${scoreColor(cell.averageScore)}" data-count="${cell.count}">
-          <span class="cell-face">${markerUi.face}</span>
-          ${markerUi.hint}
-        </div>`,
-        'cell-marker'
-      )
+  if (!data) {
+    layers.cells.clearLayers();
+    ratingMarkers.clear();
+    if (mapEmptyState) mapEmptyState.classList.add('hidden');
+    renderPrivatePendingRatings(null);
+    return;
+  }
+  if (mapEmptyState) mapEmptyState.classList.toggle('hidden', state.mapUnavailable || state.privatePendingRatings.length > 0 || Boolean(data.cells && data.cells.length));
+  const visibleCells = cellsForCurrentZoom(data.cells);
+  const visibleKeys = new Set();
+  visibleCells.forEach((cell) => {
+    const key = cell.sourceCells.map(entry => entry.cellId || `${entry.lat}:${entry.lng}`).sort().join('|');
+    visibleKeys.add(key);
+    const signature = JSON.stringify([cell, map.getZoom(), state.language]);
+    const cached = ratingMarkers.get(key);
+    const displayScore = LocalOrientation.stars(cell.averageScore);
+    const title = `${t('mapPopupAverage')}: ${displayScore} ${state.language === 'de' ? 'von 5 Sternen' : 'out of 5 stars'}; ${t('mapPopupReports')}: ${cell.count}`;
+    if (cached?.signature === signature) return;
+    const marker = cached?.marker || L.marker([cell.lat, cell.lng], {
+      icon: ratingStampIcon(cell, displayScore),
+      keyboard: true,
+      title
     });
-    marker.bindPopup(`
-      <strong>${t('mapPopupAverage')}: ${displayScore}</strong><br>
-      ${t('mapPopupReports')}: ${cell.count}<br>
-      ${formatDate(cell.lastReportAt)}
-    `);
+    if (cached) marker.setLatLng([cell.lat, cell.lng]).setIcon(ratingStampIcon(cell, displayScore));
+    bindOrUpdateRatingPopup(marker, ratingReviewPopup(cell, displayScore), {
+      className: 'rating-review-popup',
+      maxWidth: 320,
+      minWidth: 260,
+      maxHeight: 220
+    });
     marker.addTo(layers.cells);
+    marker.options.title = title;
+    if (marker.getElement()) marker.getElement().title = title;
+    ratingMarkers.set(key, { marker, signature });
   });
+  ratingMarkers.forEach((cached, key) => {
+    if (!visibleKeys.has(key)) {
+      layers.cells.removeLayer(cached.marker);
+      ratingMarkers.delete(key);
+    }
+  });
+  renderPrivatePendingRatings(data);
+  state.stampedCellId = '';
 
   data.funReports.forEach((entry) => {
     if (!state.funMode) return;
     L.marker([entry.lat, entry.lng], {
       icon: iconHtml(
-        `<div class="fun-badge"><span class="fun-symbol">${funIcons[entry.tag] || '✨'}</span><span class="fun-label">${t(`funLabels.${entry.tag}`)}</span></div>`,
+        `<div class="fun-badge"><span class="fun-symbol">${funIcons[entry.tag] || '✨'}</span><span class="fun-label">${t(`funLabels.${entry.tag}`)}${entry.count ? ` · ${entry.count}` : ''}</span></div>`,
         'fun-marker',
         [170, 52],
         [32, 40]
@@ -2002,19 +3284,6 @@ function renderMap() {
       )
     }).addTo(layers.fun);
   }
-
-  if (!state.legendFilter) data.emergencyPlaces.forEach((place) => {
-    const className = place.kind === 'police' ? 'poi-police' : 'poi-hospital';
-    const label = place.kind === 'police' ? '👮' : '✚';
-    const marker = L.marker([place.lat, place.lng], {
-      icon: iconHtml(`<div class="poi-badge ${className}">${label}</div>`, 'poi-marker', [108, 36], [54, 18])
-    });
-    marker.bindPopup(`
-      <strong>${place.name}</strong><br>
-      ${place.address || place.name}
-    `);
-    marker.addTo(layers.effects);
-  });
 
   if (!state.companyDangerView) data.alerts.forEach((entry) => {
     const marker = L.marker([entry.lat, entry.lng], {
@@ -2054,8 +3323,8 @@ function drawCompanyMembers() {
         )
       })
         .bindPopup(`
-          <strong>${member.name}</strong><br>
-          ${member.companyName || state.user.companyName || t('companyTools')}<br>
+          <strong>${escapeHtml(member.name)}</strong><br>
+          ${escapeHtml(member.companyName || state.user.companyName || t('companyTools'))}<br>
           ${formatDate(member.location.updatedAt)}
         `)
         .addTo(layers.people);
@@ -2069,7 +3338,7 @@ function drawCompanyMembers() {
     L.marker([member.location.lat, member.location.lng], {
       icon: iconHtml(`<div class="user-badge-marker">👥</div>`, 'user-marker', [46, 46], [23, 23])
     })
-      .bindPopup(`${member.name}<br>${formatDate(member.location.updatedAt)}`)
+      .bindPopup(`${escapeHtml(member.name)}<br>${formatDate(member.location.updatedAt)}`)
       .addTo(layers.people);
   });
 
@@ -2078,15 +3347,60 @@ function drawCompanyMembers() {
   }
 }
 
+function clientFallbackMapData() {
+  const now = new Date().toISOString();
+  const samples = [
+    [52.5169, 13.4010, 1.5, 8, { 1: 5, 2: 3, 3: 0, 4: 0, 5: 0 }],
+    [52.5148, 13.3697, 1.9, 7, { 1: 2, 2: 5, 3: 0, 4: 0, 5: 0 }],
+    [52.5218, 13.4133, 2.4, 9, { 1: 0, 2: 6, 3: 3, 4: 0, 5: 0 }],
+    [52.5108, 13.4428, 3.3, 6, { 1: 0, 2: 0, 3: 4, 4: 2, 5: 0 }]
+  ];
+  return {
+    cells: samples.map(([lat, lng, averageScore, count, scoreCounts], index) => ({
+      cellId: `offline-demo-${index}`,
+      lat, lng, averageScore, rawAverageScore: averageScore, count,
+      independentCount: count,
+      scoreCounts,
+      lastReportAt: now,
+      radiusMeters: 175,
+      isDemo: true
+    })),
+    alerts: [],
+    funReports: [],
+    companies: [],
+    emergencyPlaces: [],
+    meta: { demoMode: true, fallbackMode: true, requestedView: state.currentView }
+  };
+}
+
 async function loadMapData() {
-  state.mapData = await api(`/api/map-data?view=${state.currentView}`);
+  const requestId = ++state.mapRequestId;
+  const view = state.currentView;
+  try {
+    const data = await api(appEndpoint(`/map-data?view=${view}`));
+    if (requestId !== state.mapRequestId) return;
+    state.mapData = data;
+    state.mapUnavailable = false;
+  } catch (error) {
+    if (requestId !== state.mapRequestId) return;
+    state.mapUnavailable = true;
+    // Keine Beispielbewertungen bei Ausfall. Alte Daten nur für denselben Zeitraum behalten.
+    if (state.mapData?.meta?.requestedView !== view) state.mapData = null;
+  }
+  document.getElementById('connectionNotice').classList.toggle('hidden', !state.mapUnavailable);
+  state.demoMode = Boolean(state.mapData?.meta?.demoMode);
+  if (demoNotice) demoNotice.classList.toggle('hidden', !state.demoMode);
   renderMap();
   updateCurrentAlertsButton();
 }
 
 async function loadTicker() {
-  const payload = await api('/api/ticker');
-  state.tickerItems = payload.items || [];
+  try {
+    const payload = await api(appEndpoint('/ticker'));
+    state.tickerItems = payload.items || [];
+  } catch (error) {
+    state.tickerItems = [];
+  }
   renderReportTicker();
 }
 
@@ -2095,8 +3409,19 @@ async function loadAreaSummary() {
     areaSummary.innerHTML = `<div class="summary-box">${t('loadingArea')}</div>`;
     return;
   }
-  state.areaData = await api(`/api/area?lat=${state.userPos.lat}&lng=${state.userPos.lng}`);
+  const selected = { ...state.userPos };
+  try {
+    const area = await api(appEndpoint(`/area?lat=${selected.lat}&lng=${selected.lng}`));
+    if (selected.lat !== state.userPos.lat || selected.lng !== state.userPos.lng) return;
+    state.areaData = area;
+  } catch (error) {
+    if (selected.lat !== state.userPos.lat || selected.lng !== state.userPos.lng) return;
+    state.areaData = null;
+    areaSummary.textContent = t('areaUnavailable');
+    throw error;
+  }
   renderAreaSummary();
+  renderGuidanceSearch();
   drawGuidance();
 }
 
@@ -2135,6 +3460,7 @@ async function loadProfile() {
 }
 
 async function submitRating(score) {
+  if (state.savingRating) return;
   debugLog(`Bewertung ${score} gedrückt`);
   if (!lockRatingScore(score)) return;
   if (!state.userPos) {
@@ -2147,21 +3473,62 @@ async function submitRating(score) {
       return;
     }
   }
+  const ratingPosition = { ...state.userPos };
+  state.savingRating = true;
+  ratingButtons.querySelectorAll('button').forEach(button => { button.disabled = true; button.setAttribute('aria-disabled', 'true'); });
+  ratingCardElement.setAttribute('aria-busy', 'true');
+  showStatus(t('ratingSending'));
+  let confirmed = false;
   try {
     debugLog(`Bewertung ${score}: sende an Server`);
-    await api('/api/rate', {
+    const result = await api(appEndpoint('/rate'), {
       method: 'POST',
-      body: JSON.stringify({ lat: state.userPos.lat, lng: state.userPos.lng, score })
+      body: JSON.stringify({ ...ratingPosition, score })
     });
+    confirmed = true;
+    state.stampedCellId = result.cellId || '';
+    rememberPrivatePendingRating(result, score, ratingPosition);
+    renderOrientation();
     debugLog(`Bewertung ${score}: gespeichert`);
-    showRatingSentFeedback(ratingButtonForScore(score), 'Meldung gesendet');
-    await Promise.all([loadMapData(), loadAreaSummary()]);
-    await loadTicker();
+    const feedback = result.reviewStatus === 'held'
+      ? t('ratingUnderReview')
+      : result.published
+        ? t('ratingPublished')
+        : t('ratingSavedPrivate').replace('3', String(result.minimumRatings || 3));
+    const feedbackAnimation = showRatingSentFeedback(
+      ratingButtonForScore(score),
+      feedback,
+      score,
+      ratingPosition,
+      result
+    );
+    renderPrivatePendingRatings(state.mapData);
+    if (mapEmptyState && state.privatePendingRatings.length) mapEmptyState.classList.add('hidden');
+    // Save is complete. Neither decoration nor slow background reads block input.
+    void AppRequests.refreshAfterSave([loadMapData, loadAreaSummary, loadTicker]);
+    void feedbackAnimation.catch(() => {});
+    hasSuccessfulRating = true;
+    showInstallOption();
   } catch (error) {
+    if (confirmed) {
+      showStatus(state.language === 'de' ? 'Bewertung gespeichert. Die Anzeige wird beim nächsten Laden aktualisiert.' : 'Rating saved. The display will update on reload.');
+      return;
+    }
     unlockRatingScore(score);
     const message = errorMessage(error);
     debugLog(`Bewertung ${score}: Fehler ${message}`);
-    showStatus(error && error.retryAfterMinutes ? t('ratingBlocked') : message);
+    showStatus(error && error.reason && error.reason !== 'same-region-cooldown'
+      ? t('ratingLimitReached')
+      : error && error.retryAfterMinutes
+        ? t('ratingBlocked')
+        : message);
+  } finally {
+    state.savingRating = false;
+    ratingCardElement.setAttribute('aria-busy', 'false');
+    ratingButtons.querySelectorAll('button').forEach(button => {
+      button.disabled = !state.userPos || (state.ratingLocks[button.dataset.score] || 0) > Date.now();
+      button.setAttribute('aria-disabled', String(button.disabled));
+    });
   }
 }
 
@@ -2176,7 +3543,7 @@ async function submitFun(tag) {
   }
   const finalTargetPos = state.pendingFunPos || state.userPos;
   try {
-    await api('/api/fun', {
+    await api(appEndpoint('/fun'), {
       method: 'POST',
       body: JSON.stringify({ lat: finalTargetPos.lat, lng: finalTargetPos.lng, tag })
     });
@@ -2346,13 +3713,20 @@ async function searchPlaces(event) {
   event.preventDefault();
   const query = searchInput.value.trim();
   if (!query) return;
-  showStatus(t('searching'));
+  const requestId = ++state.searchRequestId;
+  state.searchResults = [];
+  renderSearchResults();
+  destinationStatus.textContent=t('searching');
 
   try {
-    const [localPayload, geocoded] = await Promise.all([
-      api(`/api/search?q=${encodeURIComponent(query)}`),
-      geocodePlaces(query).catch(() => [])
-    ]);
+    let failed=false;
+    const geocodedPromise = geocodePlaces(query).catch(() => {failed=true;return [];});
+    const localPayload = await api(appEndpoint(`/search?q=${encodeURIComponent(query)}`), { timeoutMs: 3500 }).catch(() => ({ results: [] }));
+    if (requestId !== state.searchRequestId) return;
+    state.searchResults = localPayload.results || [];
+    renderSearchResults();
+    const geocoded = await geocodedPromise;
+    if (requestId !== state.searchRequestId || searchInput.value.trim() !== query) return;
 
     const merged = [...(localPayload.results || []), ...geocoded];
     const seen = new Set();
@@ -2365,22 +3739,22 @@ async function searchPlaces(event) {
 
     renderSearchResults();
 
-    if (state.searchResults.length === 1) {
-      const result = state.searchResults[0];
-      setUserPosition(result.lat, result.lng, false);
-      map.flyTo([result.lat, result.lng], 16, { duration: 0.6 });
-      await loadAreaSummary();
-    }
-
-    showStatus(state.searchResults.length ? state.searchResults[0].label : t('noSearchResults'));
+    if (state.searchResults.length===1 && !failed) return chooseDestination(state.searchResults[0]);
+    const en=state.language==='en';
+    destinationStatus.textContent=failed ? (state.searchResults.length ?
+      (en?'Local results only. Select a place or tap the map.':'Nur lokale Treffer. Ort auswählen oder auf die Karte tippen.') :
+      (en?'Address service unavailable. Tap the map or try again.':'Adressdienst nicht erreichbar. Tippe auf die Karte oder versuche es erneut.')) :
+      state.searchResults.length ? (en?'Select destination':'Ziel auswählen') : t('noSearchResults');
   } catch (error) {
+    if (requestId !== state.searchRequestId) return;
     state.searchResults = [];
     renderSearchResults();
-    showStatus(t('noSearchResults'));
+    destinationStatus.textContent=t('noSearchResults');
   }
 }
 
 async function pollAlerts() {
+  void refreshWarnings();
   await Promise.all([loadMapData(), state.token ? loadProfile() : Promise.resolve()]);
   const alerts = state.mapData && state.mapData.alerts ? state.mapData.alerts : [];
   const newestAlert = alerts[alerts.length - 1];
@@ -2412,7 +3786,9 @@ async function pollAlerts() {
 function startPolling() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(() => {
-    pollAlerts().catch(() => {});
+    if (document.hidden || navigator.onLine === false || state.polling) return;
+    state.polling = true;
+    pollAlerts().catch(() => {}).finally(() => { state.polling = false; });
   }, state.token ? 8000 : 15000);
 }
 
@@ -2428,7 +3804,10 @@ function setView(view) {
     stopLegendFilter(false);
   }
   state.currentView = view;
-  updateTranslations();
+  state.mapData=null;
+  renderViewSwitcher();
+  viewSwitcher.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+  renderMap();
   loadMapData().catch(() => {});
 }
 
@@ -2453,6 +3832,7 @@ function toggleEmergency() {
 
 function toggleFun() {
   state.funMode = !state.funMode;
+  document.body.classList.toggle('fun-mode-active', state.funMode);
   if (!state.funMode) {
     state.pendingFunPos = null;
   }
@@ -2461,7 +3841,23 @@ function toggleFun() {
   renderMap();
 }
 
+function setLocateState(pending, message = '') {
+  locateBtn.disabled = pending;
+  locateBtn.classList.toggle('is-locating', pending);
+  locateBtn.setAttribute('aria-busy', pending ? 'true' : 'false');
+  const title = locateBtn.querySelector('.location-action-title');
+  const subtitle = locateBtn.querySelector('.location-action-sub');
+  if (title) title.textContent = pending ? t('locating') : t('locateMe');
+  if (subtitle) subtitle.textContent = pending ? t('locationActionPending') : t('locateActionHint');
+  if (locationDisclosureDetail) {
+    if (message) setLocationDisclosureStatus(message, true);
+    else if (pending) setLocationDisclosureStatus(t('locationRequestPending'), true);
+    else updateLocationDisclosure();
+  }
+}
+
 function locateMe() {
+  if (locateBtn.disabled) return;
   debugLog('Mein Standort gedrückt');
   if (!navigator.geolocation) {
     debugLog('Standort: Geolocation nicht verfügbar');
@@ -2474,119 +3870,59 @@ function locateMe() {
     return;
   }
 
+  const intent=++state.searchRequestId;
+  hideLocationHelp();
+  destinationStatus.textContent='';
+  state.searchResults=[];
+  renderSearchResults();
+  setLocateState(true);
+  showStatus(t('locating'));
   debugLog('Standort: Browser-Abfrage startet mit iOS-freundlicher Genauigkeit');
   navigator.geolocation.getCurrentPosition(
     async (position) => {
+      if(intent!==state.searchRequestId) return setLocateState(false);
       hideLocationHelp();
-      debugLog(`Standort erhalten: ${position.coords.latitude.toFixed(5)}, ${position.coords.longitude.toFixed(5)}`);
-      setUserPosition(position.coords.latitude, position.coords.longitude);
+      gpsUncertainty = position.coords.accuracy;
+      setUserPosition(position.coords.latitude, position.coords.longitude, true, true, true, 'gps');
       centerOnUser(position.coords.latitude, position.coords.longitude);
-      await loadAreaSummary();
+      setLocateState(false);
+      if(locationDisclosureDetail) locationDisclosureDetail.closest('details').open=false;
+      showStatus(t('locationFound'));
+      try {
+        await loadAreaSummary();
+      } catch (error) {
+        debugLog(`Standort-Umgebung: ${errorMessage(error)}`);
+      }
     },
     (error) => {
+      if(intent!==state.searchRequestId) return setLocateState(false);
       const message = geolocationErrorMessage(error);
       debugLog(geolocationDebugMessage('Standort', error));
+      setLocateState(false, message);
       showLocationProblem(message);
     },
     GEOLOCATION_OPTIONS
   );
-
-  // Start continuous updates only after a user-initiated location request.
-  if (watchId !== null) {
-    navigator.geolocation.clearWatch(watchId);
-  }
-  watchId = navigator.geolocation.watchPosition(
-    (position) => setUserPosition(position.coords.latitude, position.coords.longitude, false),
-    (error) => debugLog(geolocationDebugMessage('Standort-Aktualisierung', error)),
-    GEOLOCATION_WATCH_OPTIONS
-  );
 }
 
-function autoLocateOnLoad() {
-  // Apple recommends requesting location only when the user engages a feature that needs it.
-  debugLog('Automatische Standortabfrage beim Laden deaktiviert');
+async function autoLocateOnLoad() {
+  if (!IS_PUBLIC_APP || !navigator.geolocation || !navigator.permissions?.query || !window.isSecureContext) return;
+  const busy = () => state.userPos || locateBtn.disabled || searchInput.value.trim() || state.searchRequestId > 0;
+  try {
+    const permission = await navigator.permissions.query({name:'geolocation'});
+    if (permission.state !== 'granted' || busy()) return;
+    navigator.geolocation.getCurrentPosition(({coords}) => {
+      if (busy() || permission.state !== 'granted') return;
+      gpsUncertainty = coords.accuracy;
+      setUserPosition(coords.latitude, coords.longitude, false, false, true, 'gps');
+      map.setView([coords.latitude, coords.longitude], 15, {animate:false});
+
+    }, () => {
+      if (!busy()) showLocationHelp(t('locateError'));
+    }, {...GEOLOCATION_OPTIONS, maximumAge:0});
+  } catch { /* Browser ohne Berechtigungsabfrage: „Mein Standort“ bleibt verfügbar. */ }
 }
 
-function activateButtonFromTouch(button) {
-  debugLog(`Touch erkannt: ${button.id || button.dataset.score || button.textContent.trim().slice(0, 24)}`);
-  if (button.id === 'locateBtn') {
-    locateMe();
-    return;
-  }
-  if (button.id === 'currentAlertsBtn') {
-    focusNextCurrentAlert();
-    return;
-  }
-  if (button.id === 'mainDangerBtn') {
-    if (!state.user) {
-      showStatus(t('dangerRegistrationHint'));
-      return;
-    }
-    submitAlert('general').catch(() => showStatus(t('selectLocationFirst')));
-    return;
-  }
-  if (button.id === 'funToggle') {
-    toggleFun();
-    return;
-  }
-  if (button.id === 'languageToggle') {
-    toggleLanguage();
-    return;
-  }
-  if (button.id === 'loginButton') {
-    handleLoginButton();
-    return;
-  }
-  if (button.id === 'logoutButton') {
-    logout().catch(() => {});
-    return;
-  }
-  if (button.id === 'necessaryConsentBtn') {
-    saveConsent(false);
-    return;
-  }
-  if (button.id === 'saveConsentBtn') {
-    saveConsent(comfortConsentInput.checked);
-    return;
-  }
-  if (button.id === 'acceptComfortBtn') {
-    saveConsent(true);
-    return;
-  }
-  if (button.id === 'panelShowAlertsBtn') {
-    showCompanyDangerView().catch(() => {});
-    return;
-  }
-  if (button.id === 'panelDangerBtn') {
-    submitAlert('general').catch(() => showStatus(t('selectLocationFirst')));
-    return;
-  }
-  if (button.id === 'shareLocationToggle') {
-    toggleCompanyLocationSharing().catch(() => {});
-    return;
-  }
-  if (button.dataset.score) {
-    submitRating(Number(button.dataset.score)).catch(() => {});
-    return;
-  }
-  if (button.dataset.companyScore) {
-    submitRating(Number(button.dataset.companyScore)).catch(() => {});
-    return;
-  }
-  if (button.dataset.type) {
-    submitAlert(button.dataset.type).catch(() => showStatus(t('selectLocationFirst')));
-    return;
-  }
-  if (button.classList.contains('legend-show-button')) {
-    startLegendFilter(Number(button.dataset.score)).catch(() => {});
-    return;
-  }
-  if (button.classList.contains('fun-button') && button.dataset.tag) {
-    submitFun(button.dataset.tag).catch(() => {});
-    return;
-  }
-  button.click();
-}
 
 function handleLoginButton() {
   if (state.user) {
@@ -2603,8 +3939,26 @@ function handleLoginButton() {
 
 map.on('click', async (event) => {
   state.followUser = false;
-  setUserPosition(event.latlng.lat, event.latlng.lng);
-  await loadAreaSummary();
+  clearGuidanceSearch();
+  setUserPosition(event.latlng.lat, event.latlng.lng, false, false, true, 'map');
+  await loadAreaSummary().catch(()=>{});
+});
+
+map.getContainer().addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-report-cell]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    const result = await api(appEndpoint('/moderation-report'), {
+      method: 'POST',
+      body: JSON.stringify({ cellId: button.dataset.reportCell, reason: 'other' })
+    });
+    button.textContent = result.message || 'Zur Prüfung gemeldet';
+    showStatus(button.textContent);
+  } catch (error) {
+    button.disabled = false;
+    showStatus(errorMessage(error));
+  }
 });
 
 map.doubleClickZoom.disable();
@@ -2648,16 +4002,98 @@ window.addEventListener('online', updateOfflineNotice);
 window.addEventListener('offline', updateOfflineNotice);
 
 window.addEventListener('pagehide', logoutOnAppClose);
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  deferredInstallPrompt = event;
+  if (hasSuccessfulRating) showInstallOption();
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  if (installAppButton) installAppButton.classList.add('hidden');
+});
 
-installTouchButtonFallback();
 registerServiceWorker();
 
 languageToggle.addEventListener('click', toggleLanguage);
+searchInput.addEventListener('input', () => {
+  state.searchRequestId++;
+  destinationStatus.textContent='';
+  state.searchResults = [];
+  renderSearchResults();
+  updateDestinationShortcut();
+});
+searchInput.addEventListener('keydown',event=>{
+  if(event.key==='ArrowDown' && searchResults.firstElementChild) {
+    event.preventDefault();
+    searchResults.firstElementChild.focus();
+  }
+});
+searchResults.addEventListener('keydown',event=>{
+  const button=event.target.closest('button');
+  if(!button || !['ArrowUp','ArrowDown','Escape'].includes(event.key)) return;
+  event.preventDefault();
+  if(event.key==='Escape'){
+    state.searchRequestId++;
+    state.searchResults=[];
+    renderSearchResults();
+    destinationStatus.textContent='';
+    searchInput.focus();
+  } else if(event.key==='ArrowUp') (button.previousElementSibling || searchInput).focus();
+  else button.nextElementSibling?.focus();
+});
+document.querySelectorAll('[data-scroll-target]').forEach((button) => {
+  button.addEventListener('click', () => {
+    if(button.dataset.scrollTarget==='searchForm') {
+      searchInput.focus({preventScroll:true});
+      searchInput.select();
+      window.scrollTo({top:0,behavior:'instant'});
+      return;
+    }
+    if (button.dataset.scrollTarget==='incidentHistory') historyPanel.open=true;
+    const ratingJourney = button.dataset.scrollTarget === 'ratingCard';
+    const target = ratingJourney
+      ? (state.userPos ? document.getElementById('ratingLocation') : locateBtn)
+      : button.dataset.scrollTarget === 'mapSection'
+        ? document.getElementById('overview')
+        : document.getElementById(button.dataset.scrollTarget);
+    if (target) target.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    if (ratingJourney) {
+      const focusTarget = state.userPos ? ratingButtons.querySelector('button:not(:disabled)') : locateBtn;
+      focusTarget?.focus({ preventScroll: true });
+    }
+  });
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab' && !consentBanner.classList.contains('hidden')) {
+    const focusable = [...consentBanner.querySelectorAll('button, input:not([disabled]), a[href]')]
+      .filter((element) => !element.hidden && element.offsetParent !== null);
+    if (focusable.length) {
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    return;
+  }
+
+});
 cookieSettingsBtn.addEventListener('click', () => showConsentBanner(true));
 necessaryConsentBtn.addEventListener('click', () => saveConsent(false));
 saveConsentBtn.addEventListener('click', () => saveConsent(comfortConsentInput.checked));
 acceptComfortBtn.addEventListener('click', () => saveConsent(true));
 locateBtn.addEventListener('click', locateMe);
+installAppButton.addEventListener('click', installApp);
+document.getElementById('retryConnectionBtn').addEventListener('click', async (event) => {
+  event.currentTarget.disabled = true;
+  void loadWeather();
+  await AppRequests.refreshAfterSave([loadMapData, refreshWarnings, loadAreaSummary, loadTicker]);
+  document.getElementById('retryConnectionBtn').disabled = false;
+});
 currentAlertsBtn.addEventListener('click', focusNextCurrentAlert);
 mainDangerBtn.addEventListener('click', () => {
   if (!state.user) {
@@ -2670,20 +4106,42 @@ funToggle.addEventListener('click', toggleFun);
 searchForm.addEventListener('submit', searchPlaces);
 logoutButton.addEventListener('click', logout);
 loginButton.addEventListener('click', handleLoginButton);
+if (guidanceSearchToggle && guidanceSearchMenu) {
+  guidanceSearchToggle.addEventListener('click', () => {
+    guidanceSearchMenu.classList.toggle('hidden');
+    renderGuidanceSearch();
+  });
+  guidanceSearchMenu.querySelectorAll('[data-guidance-target]').forEach((button) => {
+    button.addEventListener('click', () => selectGuidanceTarget(button.dataset.guidanceTarget));
+  });
+}
 
 async function bootstrap() {
   refreshMapSize();
   showConsentBanner();
   updateOfflineNotice();
-  const bootstrapData = await api('/api/bootstrap');
+  void autoLocateOnLoad();
+  void refreshWarnings();
+  const bootstrapData = await api(appEndpoint('/bootstrap')).catch(() => ({
+    appName: 'sicherodernicht',
+    companies: [],
+    emergencyPlaces: [],
+    demoMode: false
+  }));
   state.mapData = { companies: bootstrapData.companies, emergencyPlaces: bootstrapData.emergencyPlaces, cells: [], alerts: [], funReports: [] };
   updateTranslations();
-  await Promise.all([loadMapData(), loadProfile()]);
+  if (IS_PUBLIC_APP) {
+    state.token = '';
+    state.user = null;
+    state.companyMembers = [];
+    state.companyAlerts = [];
+    renderAuthPanel();
+  }
+  await Promise.all([loadMapData(), IS_PUBLIC_APP ? Promise.resolve() : loadProfile()]);
   await loadTicker();
   renderSearchResults();
   startPolling();
   renderAreaSummary();
-  autoLocateOnLoad();
   refreshMapSize();
 }
 

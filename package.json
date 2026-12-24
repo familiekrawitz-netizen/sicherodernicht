@@ -1,14 +1,17 @@
 {
-  "name": "sicherodernicht",
+  "name": "web-app-neu",
   "version": "0.1.0",
   "private": true,
-  "description": "Privacy-first safety and place rating web app for sicherodernicht.de",
+  "description": "Öffentliche Web-App für regionale Sicherheits- und Ortsbewertungen",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check public/app.js"
+    "check": "node --check server.js && node --check public/app.js && node --check lib/storage.js && node --check lib/backup.js",
+    "test": "node --test test/*.test.js",
+    "backup": "node scripts/backup.js create",
+    "storage:status": "node scripts/storage-status.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.5"
   }
 }

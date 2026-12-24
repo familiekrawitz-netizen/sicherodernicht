@@ -1,7 +1,10 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
 const path = require('path');
+const { SnapshotRepository, StorageError, storageConfig } = require('./lib/storage');
+const { createBackup } = require('./lib/backup');
 
 function loadLocalEnv() {
   const envFile = path.join(__dirname, '.env.local');
@@ -22,8 +25,9 @@ function loadLocalEnv() {
 loadLocalEnv();
 
 const PORT = Number(process.env.PORT || 3000);
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const STORE_FILE = path.join(DATA_DIR, 'store.json');
+const DATABASE_FILE = path.join(DATA_DIR, 'store.sqlite');
 const LEGACY_FILE = path.join(DATA_DIR, 'reports.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COMPANY_ALERT_TYPES = ['gun', 'knife', 'violence', 'mob'];
@@ -38,16 +42,42 @@ const PRIVATE_ALERT_AUDIT_TTL_MS = 1000 * 60 * 60 * 24 * 7;
 const COMPANY_ALERT_AUDIT_TTL_MS = 1000 * 60 * 60 * 24 * 30;
 const SECURITY_EVENT_TTL_MS = 1000 * 60 * 60 * 24 * 30;
 const PUBLIC_RATING_COOLDOWN_MS = 1000 * 60 * 45;
+const PUBLIC_RATING_ACTIVITY_TTL_MS = 1000 * 60 * 60 * 24;
+const PUBLIC_RATING_PATTERN_WINDOW_MS = 1000 * 60 * 10;
+const PUBLIC_RATING_DEVICE_HOURLY_LIMIT = Math.max(3, Number(process.env.PUBLIC_RATING_DEVICE_HOURLY_LIMIT || 5));
+const PUBLIC_RATING_DEVICE_DAILY_LIMIT = Math.max(PUBLIC_RATING_DEVICE_HOURLY_LIMIT, Number(process.env.PUBLIC_RATING_DEVICE_DAILY_LIMIT || 15));
+const PUBLIC_RATING_IP_HOURLY_LIMIT = Math.max(20, Number(process.env.PUBLIC_RATING_IP_HOURLY_LIMIT || 120));
+const PUBLIC_RATING_IP_DAILY_LIMIT = Math.max(PUBLIC_RATING_IP_HOURLY_LIMIT, Number(process.env.PUBLIC_RATING_IP_DAILY_LIMIT || 500));
 const FUN_REPORT_COOLDOWN_MS = 1000 * 60 * 15;
 const LOGIN_ATTEMPT_WINDOW_MS = 1000 * 60 * 15;
 const LOGIN_BLOCK_MS = 1000 * 60 * 15;
 const REGISTRATION_SUCCESS_COOLDOWN_MS = 1000 * 60 * 10;
 const MAX_LOGIN_FAILURES = 3;
 const PUBLIC_ALERT_VISIBILITY_MS = 1000 * 60 * 60 * 24;
+const INCIDENT_TYPES = new Map([['accident','Unfall'], ['fire','Brand'], ['obstruction','Blockierter Weg'], ['other','Sonstiges Ereignis']]);
+INCIDENT_TYPES.set('outage','Stromausfall');
+INCIDENT_TYPES.set('emergency','Schwere Gefahrenlage');
+const readWeather = require('./lib/weather').weatherService();
+INCIDENT_TYPES.set('weather','Unwetter');
+const incidentHours = {accident:2, obstruction:2, other:2, fire:4, emergency:6, outage:12, weather:2};
+function incidentExpiry(report) {
+  // Previously issued reports keep their original deadline.
+  return Date.parse(report.expiresAt || '') || Date.parse(report.createdAt) + 1800000;
+}
+const { archiveIncidents, publicHistory, earlyWarnings } = require('./lib/incident-history');
+const PUBLIC_CELL_MIN_RATINGS = Math.max(3, Number(process.env.PUBLIC_CELL_MIN_RATINGS || 3));
+const PUBLIC_CLUSTER_RADIUS_METERS = Math.max(125, Number(process.env.PUBLIC_CLUSTER_RADIUS_METERS || 175));
+const MODERATION_REPORT_TTL_MS = 1000 * 60 * 60 * 24 * 180;
 const ANTI_SPAM_SALT = 'sicherodernicht-privacy-first-v1';
+const ANTI_ABUSE_SECRET_FILE = path.join(DATA_DIR, '.anti-abuse-secret');
+const DEVICE_COOKIE = 'sicherodernicht_device';
+const DEVICE_COOKIE_TTL_SECONDS = 60 * 60 * 24 * 365;
 const ADMIN_CODE = String(process.env.ADMIN_CODE || '').trim().toLowerCase();
 const ADMIN_PIN = String(process.env.ADMIN_PIN || '').trim();
 const TEST_ACCESS_CODE = String(process.env.TEST_ACCESS_CODE || '').trim();
+if (process.env.REQUIRE_TEST_ACCESS === 'true' && !TEST_ACCESS_CODE) {
+  throw new Error('Testversion ohne TEST_ACCESS_CODE nicht gestartet.');
+}
 const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
 const NEWSLETTER_FROM_EMAIL = normalizeEmail(process.env.NEWSLETTER_FROM_EMAIL || '');
 const ALLOWED_ORIGINS = new Set(
@@ -58,12 +88,25 @@ const ALLOWED_ORIGINS = new Set(
 );
 const TEST_ACCESS_COOKIE = 'sicherodernicht_test_access';
 const TEST_ACCESS_TTL_MS = 1000 * 60 * 60 * 24 * 14;
+const TRUST_PROXY = String(process.env.TRUST_PROXY || '').toLowerCase() === 'true';
+const IS_PRODUCTION = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
+const DEMO_MODE = String(process.env.DEMO_MODE || (IS_PRODUCTION ? 'false' : 'true')).toLowerCase() === 'true';
+if (IS_PRODUCTION && DEMO_MODE) throw new Error('DEMO_MODE darf in Produktion nicht aktiviert werden.');
+const STORAGE_CONFIG = storageConfig();
+const TEST_ACCESS_MAX_FAILURES = 5;
+const testAccessAttempts = new Map();
+let repository;
+const storeRevision = Symbol('storeRevision');
+const storeOriginal = Symbol('storeOriginal');
+let antiAbuseSecret = '';
 
 const defaultStore = () => ({
   ratings: [],
   alerts: [],
   alertAudits: [],
   securityEvents: [],
+  moderationReports: [],
+  incidentHistory: [],
   funReports: [],
   sessions: [],
   adminSessions: [],
@@ -184,25 +227,51 @@ function ensureFiles() {
     }
     fs.writeFileSync(STORE_FILE, JSON.stringify(seeded, null, 2), 'utf8');
   }
+
+  antiAbuseSecret = String(process.env.ANTI_ABUSE_SECRET || '').trim();
+  if (!antiAbuseSecret && fs.existsSync(ANTI_ABUSE_SECRET_FILE)) {
+    antiAbuseSecret = fs.readFileSync(ANTI_ABUSE_SECRET_FILE, 'utf8').trim();
+  }
+  if (!antiAbuseSecret) {
+    antiAbuseSecret = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(ANTI_ABUSE_SECRET_FILE, `${antiAbuseSecret}\n`, { mode: 0o600 });
+  }
+
+  createBackup(DATA_DIR, { daily: true });
+  repository = new SnapshotRepository(DATABASE_FILE, () => {
+    let seed;
+    try {
+      seed = normalizeStore({ ...defaultStore(), ...JSON.parse(fs.readFileSync(STORE_FILE, 'utf8')) });
+      delete seed.__dirty;
+    } catch (error) {
+      throw new Error(`JSON-Migration fehlgeschlagen: ${error.message}`);
+    }
+    return seed;
+  }, STORAGE_CONFIG);
 }
 
-function readStore() {
+async function readStore() {
   try {
-    const raw = fs.readFileSync(STORE_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    const store = normalizeStore({ ...defaultStore(), ...parsed });
+    const row = await repository.read();
+    const store = normalizeStore({ ...defaultStore(), ...row.payload });
+    Object.defineProperty(store, storeRevision, { value: row.revision, writable: true });
+    Object.defineProperty(store, storeOriginal, { value: JSON.stringify(row.payload), writable: true });
     if (store.__dirty) {
       delete store.__dirty;
-      writeStore(store);
+      await writeStore(store);
     }
     return store;
-  } catch {
-    return defaultStore();
+  } catch (error) {
+    if (error instanceof StorageError) throw error;
+    throw new Error(`Persistenz konnte nicht gelesen werden: ${error.message}`);
   }
 }
 
-function writeStore(store) {
-  fs.writeFileSync(STORE_FILE, JSON.stringify(store, null, 2), 'utf8');
+async function writeStore(store) {
+  const json = JSON.stringify(store);
+  if (store[storeOriginal] === json) return;
+  store[storeRevision] = await repository.write(store, store[storeRevision]);
+  store[storeOriginal] = json;
 }
 
 function alertAuditTtlForRole(role) {
@@ -220,7 +289,7 @@ function anonymizedAlert(entry) {
     lng: entry.lng,
     score: 6,
     alertType: entry.alertType || 'general',
-    note: entry.note || '',
+    note: '',
     createdAt: entry.createdAt || new Date().toISOString(),
     source: 'registered_alert_anonymized'
   };
@@ -273,6 +342,7 @@ function normalizeStore(store) {
   let changed = false;
   store.alertAudits = Array.isArray(store.alertAudits) ? store.alertAudits : [];
   store.securityEvents = Array.isArray(store.securityEvents) ? store.securityEvents : [];
+  store.moderationReports = Array.isArray(store.moderationReports) ? store.moderationReports : [];
   const migratedAudits = [];
   store.alerts = (store.alerts || []).map((entry) => {
     const audit = auditFromAlert(entry);
@@ -325,15 +395,50 @@ function allowedOriginForRequest(res) {
   return ALLOWED_ORIGINS.has(origin) ? origin : '';
 }
 
-function responseSecurityHeaders(res, contentType) {
+function contentSecurityPolicy(scriptHashes = []) {
+  const scripts = ["'self'", ...scriptHashes.map((hash) => `'sha256-${hash}'`)].join(' ');
+  return [
+    "default-src 'self'",
+    `script-src ${scripts}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: https://*.tile.openstreetmap.org",
+    "connect-src 'self' https://nominatim.openstreetmap.org https://overpass-api.de",
+    "font-src 'self' data:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "upgrade-insecure-requests"
+  ].join('; ');
+}
+
+function inlineScriptHashes(content) {
+  const hashes = [];
+  const html = Buffer.isBuffer(content) ? content.toString('utf8') : String(content || '');
+  const pattern = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi;
+  let match;
+  while ((match = pattern.exec(html))) {
+    if (!match[1].trim()) continue;
+    hashes.push(crypto.createHash('sha256').update(match[1]).digest('base64'));
+  }
+  return hashes;
+}
+
+function responseSecurityHeaders(res, contentType, scriptHashes = []) {
   const headers = {
     'Content-Type': contentType,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'X-Frame-Options': 'DENY',
-    'Permissions-Policy': 'geolocation=(self)'
+    'Permissions-Policy': 'geolocation=(self)',
+    'Content-Security-Policy': contentSecurityPolicy(scriptHashes),
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Cross-Origin-Resource-Policy': 'same-origin'
   };
+  if (IS_PRODUCTION && res.__isHttps) {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  }
   const allowedOrigin = allowedOriginForRequest(res);
   if (allowedOrigin) {
     headers['Access-Control-Allow-Origin'] = allowedOrigin;
@@ -354,6 +459,35 @@ function sendText(res, statusCode, payload, contentType = 'text/plain; charset=u
   res.end(payload);
 }
 
+function validateMutationRequest(req, res) {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return true;
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite === 'cross-site') {
+    sendJson(res, 403, { error: 'Website-übergreifende Änderungen sind nicht erlaubt.' });
+    return false;
+  }
+
+  const origin = String(req.headers.origin || '').trim();
+  if (origin) {
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host;
+    } catch {}
+    const requestHost = String(req.headers.host || '').trim();
+    if (!originHost || (originHost !== requestHost && !ALLOWED_ORIGINS.has(origin))) {
+      sendJson(res, 403, { error: 'Ursprung der Anfrage ist nicht freigegeben.' });
+      return false;
+    }
+  }
+
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (!contentType.startsWith('application/json')) {
+    sendJson(res, 415, { error: 'Änderungen benötigen application/json.' });
+    return false;
+  }
+  return true;
+}
+
 function parseCookies(req) {
   return String(req.headers.cookie || '')
     .split(';')
@@ -367,18 +501,57 @@ function parseCookies(req) {
     }, {});
 }
 
-function testAccessToken() {
-  return crypto.createHash('sha256').update(`${TEST_ACCESS_CODE}:${ANTI_SPAM_SALT}`).digest('hex');
+function deviceSignature(deviceId) {
+  return crypto.createHmac('sha256', antiAbuseSecret).update(deviceId).digest('base64url');
+}
+
+function validDeviceId(value) {
+  const [deviceId = '', signature = ''] = String(value || '').split('.');
+  if (!/^[a-f0-9]{32}$/.test(deviceId) || !signature) return '';
+  const expected = deviceSignature(deviceId);
+  const actualBuffer = Buffer.from(signature);
+  const expectedBuffer = Buffer.from(expected);
+  if (actualBuffer.length !== expectedBuffer.length) return '';
+  return crypto.timingSafeEqual(actualBuffer, expectedBuffer) ? deviceId : '';
+}
+
+function deviceCookie(req, deviceId) {
+  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  const value = `${deviceId}.${deviceSignature(deviceId)}`;
+  return `${DEVICE_COOKIE}=${encodeURIComponent(value)}; Max-Age=${DEVICE_COOKIE_TTL_SECONDS}; Path=/; HttpOnly; SameSite=Lax${secure}`;
+}
+
+function anonymousDevice(req, res) {
+  let deviceId = validDeviceId(parseCookies(req)[DEVICE_COOKIE]);
+  let isNew = false;
+  if (!deviceId) {
+    deviceId = crypto.randomBytes(16).toString('hex');
+    isNew = true;
+    res.setHeader('Set-Cookie', deviceCookie(req, deviceId));
+  }
+  return {
+    hash: makeHash(`${ANTI_SPAM_SALT}|device|${deviceId}`),
+    isNew
+  };
+}
+
+function signTestAccess(expires) {
+  return crypto.createHmac('sha256', antiAbuseSecret)
+    .update(`test-access:${expires}:${TEST_ACCESS_CODE}`).digest('base64url');
 }
 
 function hasTestAccess(req) {
   if (!TEST_ACCESS_CODE) return true;
-  return parseCookies(req)[TEST_ACCESS_COOKIE] === testAccessToken();
+  const token = parseCookies(req)[TEST_ACCESS_COOKIE] || '';
+  const match = /^(\d{13})\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if (!match || Number(match[1]) <= Date.now()) return false;
+  return crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(signTestAccess(match[1])));
 }
 
 function testAccessCookie(req) {
-  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-  return `${TEST_ACCESS_COOKIE}=${encodeURIComponent(testAccessToken())}; Max-Age=${Math.floor(TEST_ACCESS_TTL_MS / 1000)}; Path=/; HttpOnly; SameSite=Lax${secure}`;
+  const secure = IS_PRODUCTION || req.socket.encrypted || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') ? '; Secure' : '';
+  const expires = Date.now() + TEST_ACCESS_TTL_MS;
+  return `${TEST_ACCESS_COOKIE}=${expires}.${signTestAccess(expires)}; Max-Age=${Math.floor(TEST_ACCESS_TTL_MS / 1000)}; Path=/; HttpOnly; SameSite=Lax${secure}`;
 }
 
 function wantsHtml(req, url) {
@@ -387,18 +560,19 @@ function wantsHtml(req, url) {
 }
 
 function sendTestAccessPage(res) {
-  res.writeHead(200, responseSecurityHeaders(res, 'text/html; charset=utf-8'));
-  res.end(`<!doctype html>
+  const page = `<!doctype html>
 <html lang="de">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>sicherodernicht Testzugang</title>
+  <meta name="robots" content="noindex,nofollow" />
   <style>
+    * { box-sizing: border-box; min-width: 0; }
     :root { color-scheme: light; font-family: "Avenir Next", "Segoe UI", sans-serif; }
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: radial-gradient(circle at 20% 10%, #d9f99d 0, transparent 28%), linear-gradient(135deg, #eff6ff, #fff7ed 58%, #ecfeff); color: #12201a; }
     main { width: min(92vw, 440px); padding: 30px; border-radius: 30px; background: rgba(255,255,255,.82); box-shadow: 0 24px 80px rgba(15, 23, 42, .16); border: 1px solid rgba(255,255,255,.85); backdrop-filter: blur(18px); }
-    h1 { margin: 0 0 10px; font-size: clamp(2rem, 8vw, 3.2rem); letter-spacing: -.06em; }
+    h1 { margin: 0 0 10px; font-size: clamp(1.6rem, 8vw, 2.6rem); letter-spacing: -.06em; color:#155f50; }
     p { margin: 0 0 22px; color: #475569; line-height: 1.5; }
     label { display: grid; gap: 8px; font-weight: 800; color: #1f2937; }
     input { min-height: 50px; border: 1px solid #cbd5e1; border-radius: 16px; padding: 0 16px; font-size: 1.05rem; background: #fff; }
@@ -411,15 +585,15 @@ function sendTestAccessPage(res) {
 <body>
   <main>
     <h1>sicherodernicht</h1>
-    <p>Diese Version ist noch in der Testphase. Bitte gib den Testcode ein, den du vom Betreiber erhalten hast.</p>
+    <p>Willkommen zur Testversion. Gib dein Testpasswort ein, um die Karte zu öffnen.</p>
     <form id="testAccessForm">
-      <label>Testcode
-        <input id="testCode" autocomplete="one-time-code" required autofocus />
+      <label>Testpasswort
+        <input id="testCode" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required />
       </label>
       <button type="submit">Testzugang öffnen</button>
       <div id="error" class="error" role="status"></div>
     </form>
-    <p class="hint">Nach erfolgreicher Eingabe bleibt der Zugang auf diesem Gerät einige Tage gespeichert.</p>
+    <p class="hint">Der Zugang bleibt in diesem Browser bis zu 14 Tage aktiv.</p>
   </main>
   <script>
     document.getElementById('testAccessForm').addEventListener('submit', function (event) {
@@ -436,7 +610,9 @@ function sendTestAccessPage(res) {
           window.location.reload();
           return;
         }
-        error.textContent = 'Der Testcode stimmt nicht.';
+        error.textContent = request.status === 401 ? 'Das Testpasswort stimmt nicht.'
+          : request.status === 429 ? 'Zu viele Versuche. Bitte später erneut versuchen.'
+          : 'Verbindung fehlgeschlagen. Bitte erneut versuchen.';
       };
       request.onerror = function () {
         error.textContent = 'Verbindung fehlgeschlagen.';
@@ -445,23 +621,43 @@ function sendTestAccessPage(res) {
     });
   </script>
 </body>
-</html>`);
+</html>`;
+  res.writeHead(200, responseSecurityHeaders(res, 'text/html; charset=utf-8', inlineScriptHashes(page)));
+  res.end(page);
 }
 
 async function handleTestAccess(req, res) {
   try {
+    const ip = clientIp(req);
+    const now = Date.now();
+    const attempt = testAccessAttempts.get(ip);
+    if (attempt && attempt.blockedUntil > now) {
+      sendJson(res, 429, {
+        error: 'Zu viele Testcode-Versuche. Bitte spaeter erneut versuchen.',
+        retryAfterMinutes: Math.max(1, Math.ceil((attempt.blockedUntil - now) / 60000))
+      });
+      return;
+    }
     const parsed = JSON.parse((await readBody(req)) || '{}');
     const code = String(parsed.code || '').trim();
     if (!TEST_ACCESS_CODE || code !== TEST_ACCESS_CODE) {
+      const failures = attempt && now - attempt.startedAt < LOGIN_ATTEMPT_WINDOW_MS ? attempt.failures + 1 : 1;
+      testAccessAttempts.set(ip, {
+        failures,
+        startedAt: failures === 1 ? now : attempt.startedAt,
+        blockedUntil: failures >= TEST_ACCESS_MAX_FAILURES ? now + LOGIN_BLOCK_MS : 0
+      });
       sendJson(res, 401, { error: 'Testcode stimmt nicht' });
       return;
     }
+    testAccessAttempts.delete(ip);
     res.writeHead(200, {
       ...responseSecurityHeaders(res, 'application/json; charset=utf-8'),
       'Set-Cookie': testAccessCookie(req)
     });
     res.end(JSON.stringify({ ok: true }));
-  } catch {
+  } catch (error) {
+    if (error instanceof StorageError) throw error;
     sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
   }
 }
@@ -482,7 +678,12 @@ function readBody(req) {
 }
 
 function serveStatic(req, res) {
-  const requestPath = req.url === '/' ? '/index.html' : req.url.split('?')[0];
+  const pathname = req.url.split('?')[0] || '/';
+  const requestPath = pathname === '/'
+    ? '/index.html'
+    : pathname.endsWith('/')
+      ? `${pathname}index.html`
+      : pathname;
   const safePath = path.normalize(requestPath).replace(/^(\.\.[/\\])+/, '');
   const absolutePath = path.join(PUBLIC_DIR, safePath);
 
@@ -508,7 +709,8 @@ function serveStatic(req, res) {
       '.svg': 'image/svg+xml'
     };
 
-    res.writeHead(200, responseSecurityHeaders(res, types[ext] || 'application/octet-stream'));
+    const hashes = ext === '.html' ? inlineScriptHashes(content) : [];
+    res.writeHead(200, responseSecurityHeaders(res, types[ext] || 'application/octet-stream', hashes));
     res.end(content);
   });
 }
@@ -550,6 +752,7 @@ function isFiniteLatLng(lat, lng) {
 
 function pruneStore(store) {
   const now = Date.now();
+  archiveIncidents(store, now, incidentExpiry);
   store.ratings = (Array.isArray(store.ratings) ? store.ratings : []).filter((entry) => now - new Date(entry.createdAt).getTime() <= PUBLIC_RATING_TTL_MS);
   store.funReports = (Array.isArray(store.funReports) ? store.funReports : []).filter((entry) => now - new Date(entry.createdAt).getTime() <= FUN_REPORT_TTL_MS);
   store.alerts = (Array.isArray(store.alerts) ? store.alerts : []).filter((entry) => now - new Date(entry.createdAt).getTime() <= ALERT_TTL_MS);
@@ -557,6 +760,8 @@ function pruneStore(store) {
   store.adminSessions = (store.adminSessions || []).filter((session) => now - new Date(session.createdAt).getTime() <= TOKEN_TTL_MS);
   store.cooldowns = store.cooldowns.filter((entry) => cooldownExpiresAt(entry) > now);
   store.securityEvents = (store.securityEvents || []).filter((entry) => now - new Date(entry.createdAt).getTime() <= SECURITY_EVENT_TTL_MS);
+  store.moderationReports = (store.moderationReports || []).filter((entry) =>
+    now - Date.parse(entry.createdAt) <= (entry.kind === 'incident' ? 86400000 : MODERATION_REPORT_TTL_MS));
   store.alertAudits = (store.alertAudits || []).filter((entry) => {
     const retentionUntil = entry.retentionUntil ? new Date(entry.retentionUntil).getTime() : 0;
     return retentionUntil && retentionUntil >= now;
@@ -583,11 +788,15 @@ function aggregateRatings(ratings) {
       lng: entry.lng,
       count: 0,
       scoreSum: 0,
+      scoreCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
       lastReportAt: entry.createdAt
     };
 
     bucket.count += 1;
     bucket.scoreSum += entry.score;
+    if (PUBLIC_SCORES.includes(Number(entry.score))) {
+      bucket.scoreCounts[Number(entry.score)] += 1;
+    }
     if (new Date(entry.createdAt).getTime() > new Date(bucket.lastReportAt).getTime()) {
       bucket.lastReportAt = entry.createdAt;
     }
@@ -602,6 +811,127 @@ function aggregateRatings(ratings) {
       band: bandForScore(averageScore)
     };
   });
+}
+
+function cautiousAverage(scoreSum, count) {
+  if (!count) return 3;
+  const neutralPriorWeight = Math.max(0, 3 - count / 3);
+  return (scoreSum + 3 * neutralPriorWeight) / (count + neutralPriorWeight);
+}
+
+function aggregateNearbyRatings(ratings, radiusMeters = PUBLIC_CLUSTER_RADIUS_METERS) {
+  const remaining = ratings
+    .filter((entry) => isFiniteLatLng(Number(entry.lat), Number(entry.lng)) && PUBLIC_SCORES.includes(Number(entry.score)))
+    .slice()
+    .sort((a, b) => String(a.id || a.cellId).localeCompare(String(b.id || b.cellId)));
+  const clusters = [];
+
+  while (remaining.length) {
+    const bestSeed = remaining[0];
+    const bestMembers = remaining.filter((entry) => haversineMeters(bestSeed.lat, bestSeed.lng, entry.lat, entry.lng) <= radiusMeters);
+
+    const memberIds = new Set(bestMembers.map((entry) => entry.id));
+    const scoreCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let scoreSum = 0;
+    let latSum = 0;
+    let lngSum = 0;
+    let lastReportAt = bestMembers[0].createdAt;
+    bestMembers.forEach((entry) => {
+      const score = Number(entry.score);
+      scoreCounts[score] += 1;
+      scoreSum += score;
+      latSum += Number(entry.lat);
+      lngSum += Number(entry.lng);
+      if (new Date(entry.createdAt) > new Date(lastReportAt)) lastReportAt = entry.createdAt;
+    });
+    const center = snapToGrid(latSum / bestMembers.length, lngSum / bestMembers.length);
+    const rawAverageScore = scoreSum / bestMembers.length;
+    const averageScore = cautiousAverage(scoreSum, bestMembers.length);
+    const independentCount = new Set(bestMembers.map(independentRatingKey)).size;
+    clusters.push({
+      cellId: bestSeed.cellId,
+      sourceCellIds: [...new Set(bestMembers.map((entry) => entry.cellId))],
+      lat: center.lat,
+      lng: center.lng,
+      count: bestMembers.length,
+      independentCount,
+      scoreSum,
+      scoreCounts,
+      lastReportAt,
+      averageScore: Number(averageScore.toFixed(2)),
+      rawAverageScore: Number(rawAverageScore.toFixed(2)),
+      band: bandForScore(averageScore),
+      radiusMeters,
+      isDemo: bestMembers.every((entry) => entry.source === 'demo')
+    });
+
+    for (let index = remaining.length - 1; index >= 0; index -= 1) {
+      if (memberIds.has(remaining[index].id)) remaining.splice(index, 1);
+    }
+  }
+
+  return clusters;
+}
+
+function demoRatings() {
+  const now = Date.now();
+  const clusters = [
+    { id: 'demo-museum', lat: 52.5169, lng: 13.4010, scores: [1, 1, 1, 2, 1, 2, 1, 1] },
+    { id: 'demo-park', lat: 52.5148, lng: 13.3697, scores: [1, 2, 2, 2, 1, 2, 2] },
+    { id: 'demo-center', lat: 52.5218, lng: 13.4133, scores: [2, 2, 3, 2, 3, 2, 2, 3, 2] },
+    { id: 'demo-east', lat: 52.5108, lng: 13.4428, scores: [3, 3, 4, 3, 3, 4] },
+    { id: 'demo-west', lat: 52.5195, lng: 13.3326, scores: [2, 3, 3, 2, 3, 3, 2] }
+  ];
+
+  return clusters.flatMap((cluster, clusterIndex) => cluster.scores.map((score, index) => {
+    const northMeters = ((index % 3) - 1) * 22;
+    const eastMeters = ((Math.floor(index / 3) % 3) - 1) * 19;
+    const lat = cluster.lat + northMeters / 111320;
+    const lng = cluster.lng + eastMeters / (111320 * Math.cos((cluster.lat * Math.PI) / 180));
+    const ageHours = index < 3 ? index + clusterIndex * 2 + 1 : 28 + index * 17 + clusterIndex * 11;
+    return {
+      id: `${cluster.id}-${index}`,
+      cellId: cellIdFor(lat, lng),
+      lat,
+      lng,
+      score,
+      createdAt: new Date(now - ageHours * 60 * 60 * 1000).toISOString(),
+      source: 'demo',
+      reviewStatus: 'accepted',
+      deviceHash: `demo-device-${clusterIndex}-${index}`
+    };
+  }));
+}
+
+function publicExperienceRatings(store) {
+  const realRatings = acceptedRatings(store);
+  const publishedRealCells = aggregateNearbyRatings(realRatings)
+    .filter((cell) => cell.independentCount >= PUBLIC_CELL_MIN_RATINGS);
+  const useDemoData = DEMO_MODE && publishedRealCells.length === 0;
+  return {
+    ratings: useDemoData ? demoRatings() : realRatings,
+    demoMode: useDemoData
+  };
+}
+
+function aggregatePublicFunReports(funReports) {
+  const groups = new Map();
+  (funReports || []).filter((entry) => entry.isVisible !== false).forEach((entry) => {
+    const cellId = cellIdFor(Number(entry.lat), Number(entry.lng));
+    const key = `${cellId}:${entry.tag}`;
+    const group = groups.get(key) || { id: `fun-group-${key}`, cellId, tag: entry.tag, latSum: 0, lngSum: 0, count: 0, createdAt: entry.createdAt };
+    group.latSum += Number(entry.lat);
+    group.lngSum += Number(entry.lng);
+    group.count += 1;
+    if (new Date(entry.createdAt) > new Date(group.createdAt)) group.createdAt = entry.createdAt;
+    groups.set(key, group);
+  });
+  return [...groups.values()]
+    .filter((group) => group.count >= PUBLIC_CELL_MIN_RATINGS)
+    .map((group) => {
+      const center = snapToGrid(group.latSum / group.count, group.lngSum / group.count);
+      return { id: group.id, cellId: group.cellId, tag: group.tag, lat: center.lat, lng: center.lng, count: group.count, createdAt: group.createdAt, aggregated: true };
+    });
 }
 
 function bandForScore(score) {
@@ -662,7 +992,7 @@ function findAdminByToken(store, token) {
   if (!token) return null;
   const session = (store.adminSessions || []).find((entry) => entry.token === token);
   if (!session) return null;
-  return { session, admin: { name: 'Peter Krawitz', role: 'admin' } };
+  return { session, admin: { name: 'Administration', role: 'admin' } };
 }
 
 function requireAdmin(req, res, store) {
@@ -704,16 +1034,103 @@ function verifyPin(pin, storedPin) {
 }
 
 function viewerFingerprint(req, cellId) {
-  const ip = req.socket.remoteAddress || '0.0.0.0';
+  const ip = clientIp(req);
   const ua = req.headers['user-agent'] || 'unknown';
   const dateKey = new Date().toISOString().slice(0, 10);
   return makeHash(`${ANTI_SPAM_SALT}|${dateKey}|${cellId}|${ip}|${ua}`);
 }
 
 function requestFingerprint(req, scope, code = '') {
-  const ip = req.socket.remoteAddress || '0.0.0.0';
-  const ua = req.headers['user-agent'] || 'unknown';
-  return makeHash(`${ANTI_SPAM_SALT}|${scope}|${String(code || '').toLowerCase()}|${ip}|${ua}`);
+  const ip = clientIp(req);
+  return makeHash(`${ANTI_SPAM_SALT}|${scope}|${ip}`);
+}
+
+function ratingFingerprint(scope, value) {
+  return makeHash(`${ANTI_SPAM_SALT}|rating|${scope}|${value}`);
+}
+
+function recentRatingActivity(store, kind, fingerprint, windowMs) {
+  const cutoff = Date.now() - windowMs;
+  return store.cooldowns.filter((entry) =>
+    entry.kind === kind &&
+    entry.fingerprint === fingerprint &&
+    new Date(entry.createdAt).getTime() >= cutoff
+  );
+}
+
+function ratingLimit(store, kind, fingerprint, windowMs, maximum, label) {
+  const entries = recentRatingActivity(store, kind, fingerprint, windowMs);
+  if (entries.length < maximum) return null;
+  const oldest = entries.reduce((candidate, entry) => (
+    new Date(entry.createdAt).getTime() < new Date(candidate.createdAt).getTime() ? entry : candidate
+  ));
+  return {
+    label,
+    retryAfterMinutes: Math.max(1, Math.ceil((new Date(oldest.createdAt).getTime() + windowMs - Date.now()) / 60000))
+  };
+}
+
+function ratingPatternSignals(store, deviceFingerprint, score, lat, lng) {
+  const recent = recentRatingActivity(
+    store,
+    'public-rating-device',
+    deviceFingerprint,
+    PUBLIC_RATING_PATTERN_WINDOW_MS
+  );
+  if (!recent.length) return [];
+  const signals = [];
+  const sameScoreCount = recent.filter((entry) => Number(entry.score) === Number(score)).length;
+  const distinctCells = new Set(recent.map((entry) => entry.cellId).filter(Boolean));
+  if (sameScoreCount >= 3) signals.push('rapid-identical-series');
+  if (distinctCells.size >= 4) signals.push('rapid-area-series');
+
+  const latest = recent.reduce((candidate, entry) => (
+    new Date(entry.createdAt).getTime() > new Date(candidate.createdAt).getTime() ? entry : candidate
+  ));
+  const elapsedMs = Date.now() - new Date(latest.createdAt).getTime();
+  if (
+    elapsedMs < 30 * 60 * 1000 &&
+    isFiniteLatLng(Number(latest.lat), Number(latest.lng)) &&
+    haversineMeters(Number(latest.lat), Number(latest.lng), lat, lng) > 50000
+  ) {
+    signals.push('implausible-travel');
+  }
+  return signals;
+}
+
+function acceptedRatings(store) {
+  return store.ratings.filter((entry) => entry.reviewStatus !== 'held');
+}
+
+function independentRatingKey(entry) {
+  return entry.deviceHash || `legacy:${entry.id || entry.cellId}:${entry.createdAt || ''}`;
+}
+
+function releaseCorroboratedRatings(store) {
+  const accepted = acceptedRatings(store);
+  let released = 0;
+  store.ratings.forEach((held) => {
+    if (held.reviewStatus !== 'held') return;
+    const corroborators = accepted.filter((entry) =>
+      independentRatingKey(entry) !== independentRatingKey(held) &&
+      Math.abs(Number(entry.score) - Number(held.score)) <= 1 &&
+      haversineMeters(Number(entry.lat), Number(entry.lng), Number(held.lat), Number(held.lng)) <= PUBLIC_CLUSTER_RADIUS_METERS
+    );
+    if (new Set(corroborators.map(independentRatingKey)).size < 2) return;
+    held.reviewStatus = 'accepted';
+    held.releasedAt = new Date().toISOString();
+    held.releaseReason = 'independent-corroboration';
+    accepted.push(held);
+    released += 1;
+  });
+  return released;
+}
+
+function clientIp(req) {
+  const direct = String(req.socket.remoteAddress || '0.0.0.0');
+  if (!TRUST_PROXY) return direct;
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return net.isIP(forwarded) ? forwarded : direct;
 }
 
 function cooldownExpiresAt(entry) {
@@ -843,10 +1260,11 @@ function publicSummary(store, view) {
     year: now - 365 * 24 * 60 * 60 * 1000
   };
   const from = fromByView[validView];
-  const ratings = store.ratings.filter((entry) => new Date(entry.createdAt).getTime() >= from);
-  const cells = aggregateRatings(ratings);
+  const experience = publicExperienceRatings(store);
+  const ratings = experience.ratings.filter((entry) => new Date(entry.createdAt).getTime() >= from);
+  const cells = aggregateNearbyRatings(ratings).filter((cell) => cell.independentCount >= PUBLIC_CELL_MIN_RATINGS);
   const alerts = store.alerts.filter((entry) => new Date(entry.createdAt).getTime() >= now - PUBLIC_ALERT_VISIBILITY_MS);
-  const funReports = store.funReports.filter((entry) => entry.isVisible !== false);
+  const funReports = aggregatePublicFunReports(store.funReports);
   return {
     cells,
     alerts,
@@ -857,7 +1275,8 @@ function publicSummary(store, view) {
       defaultView: 'year',
       requestedView: validView,
       ratingCount: ratings.length,
-      averageScore: averageScore(ratings)
+      averageScore: averageScore(ratings),
+      demoMode: experience.demoMode
     }
   };
 }
@@ -866,23 +1285,35 @@ function areaDetails(store, lat, lng) {
   const now = Date.now();
   const oneYear = now - 365 * 24 * 60 * 60 * 1000;
   const sevenDays = now - 7 * 24 * 60 * 60 * 1000;
-  const nearby = store.ratings.filter((entry) => haversineMeters(lat, lng, entry.lat, entry.lng) <= 100);
-  const weekly = nearby.filter((entry) => new Date(entry.createdAt).getTime() >= sevenDays);
-  const yearly = nearby.filter((entry) => new Date(entry.createdAt).getTime() >= oneYear);
-  const allYearCells = aggregateRatings(store.ratings.filter((entry) => new Date(entry.createdAt).getTime() >= oneYear));
+  const experience = publicExperienceRatings(store);
+  const visibleRatings = experience.ratings;
+  const nearby = visibleRatings.filter((entry) => haversineMeters(lat, lng, entry.lat, entry.lng) <= 100);
+  const protectSmallGroups = (entries) => (
+    new Set(entries.map(independentRatingKey)).size >= PUBLIC_CELL_MIN_RATINGS ? entries : []
+  );
+  const weekly = protectSmallGroups(nearby.filter((entry) => new Date(entry.createdAt).getTime() >= sevenDays));
+  const yearly = protectSmallGroups(nearby.filter((entry) => new Date(entry.createdAt).getTime() >= oneYear));
+  const allYearCells = aggregateNearbyRatings(visibleRatings.filter((entry) => new Date(entry.createdAt).getTime() >= oneYear));
   const excellent = allYearCells
-    .filter((entry) => entry.averageScore <= 1.5)
+    .filter((entry) => entry.independentCount >= PUBLIC_CELL_MIN_RATINGS && entry.averageScore <= 1.5)
     .sort((a, b) => haversineMeters(lat, lng, a.lat, a.lng) - haversineMeters(lat, lng, b.lat, b.lng))[0] || null;
-  const nearestPolice = [...store.emergencyPlaces]
+  const nearestPoliceCandidate = [...store.emergencyPlaces]
     .filter((entry) => entry.kind === 'police')
     .sort((a, b) => haversineMeters(lat, lng, a.lat, a.lng) - haversineMeters(lat, lng, b.lat, b.lng))[0] || null;
-  const nearestHospital = [...store.emergencyPlaces]
+  const nearestHospitalCandidate = [...store.emergencyPlaces]
     .filter((entry) => entry.kind === 'hospital')
     .sort((a, b) => haversineMeters(lat, lng, a.lat, a.lng) - haversineMeters(lat, lng, b.lat, b.lng))[0] || null;
+  const nearestPolice = nearestPoliceCandidate && haversineMeters(lat, lng, nearestPoliceCandidate.lat, nearestPoliceCandidate.lng) <= 50000
+    ? nearestPoliceCandidate
+    : null;
+  const nearestHospital = nearestHospitalCandidate && haversineMeters(lat, lng, nearestHospitalCandidate.lat, nearestHospitalCandidate.lng) <= 50000
+    ? nearestHospitalCandidate
+    : null;
 
   return {
     point: { lat: roundCoord(lat), lng: roundCoord(lng) },
     radiusMeters: 100,
+    demoMode: experience.demoMode,
     year: {
       count: yearly.length,
       averageScore: averageScore(yearly),
@@ -948,7 +1379,7 @@ function aggregateTickerItems(store) {
   const cutoff = startOfToday.getTime();
   const counts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
 
-  store.ratings.forEach((entry) => {
+  publicExperienceRatings(store).ratings.forEach((entry) => {
     const createdAt = new Date(entry.createdAt).getTime();
     if (createdAt >= cutoff && PUBLIC_SCORES.includes(entry.score)) {
       counts[entry.score] += 1;
@@ -985,29 +1416,9 @@ function legendFilterData(store, score) {
     };
   }
 
-  if (score === 5) {
-    return {
-      cells: store.ratings
-        .filter((entry) => entry.score === 5 && new Date(entry.createdAt).getTime() >= oneYear)
-        .map((entry) => ({
-          cellId: entry.id,
-          lat: entry.lat,
-          lng: entry.lng,
-          count: 1,
-          averageScore: 5,
-          band: 'danger',
-          lastReportAt: entry.createdAt
-        })),
-      alerts: [],
-      funReports: [],
-      companies: companySummary(store),
-      emergencyPlaces: store.emergencyPlaces
-    };
-  }
-
-  const yearlyCells = aggregateRatings(
-    store.ratings.filter((entry) => new Date(entry.createdAt).getTime() >= oneYear)
-  );
+  const yearlyCells = aggregateNearbyRatings(
+    publicExperienceRatings(store).ratings.filter((entry) => new Date(entry.createdAt).getTime() >= oneYear)
+  ).filter((cell) => cell.independentCount >= PUBLIC_CELL_MIN_RATINGS);
   const lower = score - 0.5;
   const upper = score + 0.5;
 
@@ -1054,6 +1465,7 @@ function exportRecords(store, type = 'all') {
     score: entry.score,
     category: exportScoreLabel(entry.score),
     source: entry.source || 'public',
+    reviewStatus: entry.reviewStatus || 'accepted',
     anonymous: true,
     reporterId: '',
     reporterName: '',
@@ -1183,7 +1595,8 @@ function exportRecords(store, type = 'all') {
 }
 
 function csvEscape(value) {
-  const text = String(value ?? '');
+  const raw = String(value ?? '');
+  const text = /^[=+\-@]/.test(raw.trimStart()) ? `'${raw}` : raw;
   if (/[",\n\r;]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
   }
@@ -1201,6 +1614,7 @@ function recordsToCsv(records) {
     'score',
     'category',
     'source',
+    'reviewStatus',
     'anonymous',
     'reporterId',
     'reporterName',
@@ -1342,14 +1756,17 @@ function adminPayload(store) {
   return {
     companies: store.companies,
     users: store.users.map(publicUserForAdmin),
-    securityEvents: recentSecurityEvents(store)
+    securityEvents: recentSecurityEvents(store),
+    moderationReports: (store.moderationReports || [])
+      .slice()
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
   };
 }
 
 function analyticsSummary(store) {
   const oneYear = Date.now() - 365 * 24 * 60 * 60 * 1000;
-  const yearlyRatings = store.ratings.filter((entry) => new Date(entry.createdAt).getTime() >= oneYear);
-  const cells = aggregateRatings(yearlyRatings);
+  const yearlyRatings = acceptedRatings(store).filter((entry) => new Date(entry.createdAt).getTime() >= oneYear);
+  const cells = aggregateNearbyRatings(yearlyRatings);
   const funByCell = new Map();
 
   store.funReports.forEach((entry) => {
@@ -1370,10 +1787,12 @@ function analyticsSummary(store) {
     generatedAt: new Date().toISOString(),
     totals: {
       anonymousRatings: store.ratings.length,
+      heldAnonymousRatings: store.ratings.filter((entry) => entry.reviewStatus === 'held').length,
       anonymousFunReports: store.funReports.length,
       registeredAlerts: store.alerts.length,
       temporaryAlertAudits: (store.alertAudits || []).length,
       recentSecurityEvents: recentSecurityEvents(store, 100).length,
+      openModerationReports: (store.moderationReports || []).filter((entry) => entry.status === 'open').length,
       newsletterContacts: store.users.filter((user) => user.role === 'private' && user.email && user.newsletterStatus === 'confirmed' && user.newsletterOptIn).length
     },
     beautifulAreas: cells
@@ -1396,8 +1815,9 @@ function analyticsSummary(store) {
 
 ensureFiles();
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   res.__originHeader = req.headers.origin || '';
+  res.__isHttps = Boolean(req.socket.encrypted) || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https');
 
   if (req.method === 'OPTIONS') {
     const headers = responseSecurityHeaders(res, 'text/plain; charset=utf-8');
@@ -1411,6 +1831,61 @@ const server = http.createServer(async (req, res) => {
   }
 
   const url = new URL(req.url, `http://${req.headers.host}`);
+  if (url.pathname.startsWith('/api/public/')) {
+    const publicPath = url.pathname.slice('/api/public'.length);
+    const allowedPublicPaths = new Set([
+      '/bootstrap', '/map-data', '/area', '/search', '/ticker',
+      '/legend-filter', '/rate', '/fun', '/moderation-report', '/incident', '/warnings', '/weather'
+    ]);
+    if (!allowedPublicPaths.has(publicPath)) {
+      sendJson(res, 404, { error: 'Oeffentlicher API-Endpunkt nicht vorhanden' });
+      return;
+    }
+    res.__publicApi = true;
+    url.pathname = `/api${publicPath}`;
+  }
+  if (url.pathname.startsWith('/api/security/')) {
+    const securityPath = url.pathname.slice('/api/security'.length);
+    const allowedSecurityPaths = new Set([
+      '/bootstrap', '/map-data', '/area', '/search', '/ticker',
+      '/legend-filter', '/rate', '/fun', '/auth/login', '/auth/logout',
+      '/me', '/location', '/alert', '/company-feed'
+    ]);
+    if (!allowedSecurityPaths.has(securityPath)) {
+      sendJson(res, 404, { error: 'Einsatz-API-Endpunkt nicht vorhanden' });
+      return;
+    }
+    res.__securityApi = true;
+    url.pathname = `/api${securityPath}`;
+  }
+
+  const legacyUserPaths = new Set([
+    '/api/bootstrap', '/api/map-data', '/api/area', '/api/search', '/api/ticker',
+    '/api/legend-filter', '/api/rate', '/api/fun', '/api/auth/login',
+    '/api/auth/logout', '/api/auth/register', '/api/me', '/api/location',
+    '/api/alert', '/api/company-feed', '/api/moderation-report'
+  ]);
+  if (legacyUserPaths.has(url.pathname) && !res.__publicApi && !res.__securityApi) {
+    sendJson(res, 404, { error: 'Legacy-API deaktiviert. Bitte den vorgesehenen App-Endpunkt verwenden.' });
+    return;
+  }
+
+  if (url.pathname.startsWith('/api/') && !validateMutationRequest(req, res)) return;
+
+  if (url.pathname === '/healthz' && req.method === 'GET') {
+    sendJson(res, 200, { status: 'ok' });
+    return;
+  }
+
+  if (url.pathname === '/readyz' && req.method === 'GET') {
+    try {
+      await repository.health();
+      sendJson(res, 200, { status: 'ready' });
+    } catch {
+      sendJson(res, 503, { status: 'not-ready' });
+    }
+    return;
+  }
 
   if (url.pathname === '/api/test-access' && req.method === 'POST') {
     await handleTestAccess(req, res);
@@ -1426,25 +1901,109 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const store = readStore();
+  // Die Oberfläche und Rechtsseiten bleiben auch bei einem Speicherausfall erreichbar.
+  if (!url.pathname.startsWith('/api/')) {
+    serveStatic(req, res);
+    return;
+  }
+  if (res.__publicApi && url.pathname === '/api/weather' && req.method === 'GET') {
+    sendJson(res,200,await readWeather());
+    return;
+  }
+  const store = await readStore();
   pruneStore(store);
 
+  if (url.pathname === '/api/admin/storage' && req.method === 'GET') {
+    if (!requireAdmin(req, res, store)) return;
+    sendJson(res, 200, repository.describe());
+    return;
+  }
+
+  if (res.__securityApi && url.pathname !== '/api/auth/login') {
+    const auth = findUserByToken(store, getBearerToken(req));
+    if (!auth) {
+      sendJson(res, 401, { error: 'Firmen-Login erforderlich' });
+      return;
+    }
+    if (auth.user.role !== 'company') {
+      sendJson(res, 403, { error: 'Nur für freigeschaltete Sicherheitsdienste' });
+      return;
+    }
+    res.__securityAuth = auth;
+  }
+
   if (url.pathname === '/api/bootstrap' && req.method === 'GET') {
-    writeStore(store);
+    const experience = publicExperienceRatings(store);
+    await writeStore(store);
     sendJson(res, 200, {
       appName: 'sicherodernicht',
       defaultLanguage: 'de',
-      companies: companySummary(store),
+      demoMode: experience.demoMode,
+      companies: res.__publicApi ? [] : companySummary(store),
       emergencyPlaces: store.emergencyPlaces
     });
+    return;
+  }
+
+  if (res.__publicApi && url.pathname === '/api/warnings' && req.method === 'GET') {
+    const now = Date.now();
+    const warnings = store.moderationReports.filter(r => r.kind === 'incident' && r.status === 'approved' &&
+      incidentExpiry(r) > now).map(r => ({
+        lat:r.lat, lng:r.lng, createdAt:r.createdAt, expiresAt:new Date(incidentExpiry(r)).toISOString(),
+        reviewedAt:r.reviewedAt, count:r.count || 1,
+        source:'Community · Moderation', title:INCIDENT_TYPES.get(r.reason), category:r.reason
+      }));
+    await writeStore(store);
+    sendJson(res, 200, {issuedAt:new Date(now).toISOString(), warnings,
+      preliminary:earlyWarnings(store.moderationReports,now), history:publicHistory(store,now)});
+    return;
+  }
+
+  if (res.__publicApi && url.pathname === '/api/incident' && req.method === 'POST') {
+    let input;
+    try { input = JSON.parse(await readBody(req)); } catch { input = null; }
+    if (!input || !INCIDENT_TYPES.has(input.category) || input.witnessed !== true ||
+        !isFiniteLatLng(input.lat,input.lng) || Math.abs(input.lat)>85 || Math.abs(input.lng)>179.99) {
+      sendJson(res,400,{error:'Ort, Kategorie und eigene Beobachtung erforderlich.'});
+      return;
+    }
+    const device = ratingFingerprint('incident',anonymousDevice(req,res).hash);
+    const network = requestFingerprint(req,'incident');
+    const hour = 3600000;
+    const point = snapToGrid(input.lat,input.lng);
+    const now = Date.now();
+    const duplicate = store.cooldowns.some(r => r.kind === 'incident-device' && r.fingerprint === device &&
+      r.category === input.category && haversineMeters(r.lat,r.lng,point.lat,point.lng)<200);
+    const urgent = input.category==='emergency';
+    const limited = urgent && store.cooldowns.some(r=>r.category==='emergency' &&
+      ((r.kind==='incident-device' && r.fingerprint===device) ||
+       (r.kind==='incident-network' && r.fingerprint===network && now-Date.parse(r.createdAt)<600000)));
+    if (duplicate || limited || recentCooldownCount(store,'incident-device',device,hour)>=3 ||
+        recentCooldownCount(store,'incident-network',network,hour)>=12 ||
+        recentCooldownCount(store,'incident-device',device,60000)>0) {
+      sendJson(res,429,{error:'Ähnlicher Hinweis liegt vor oder Meldelimit erreicht.'});
+      return;
+    }
+    store.moderationReports.push({kind:'incident',id:crypto.randomUUID(),...point,reason:input.category,
+      status:'open',createdAt:new Date(now).toISOString(),
+      expiresAt:new Date(now + incidentHours[input.category]*hour).toISOString()});
+    pushCooldown(store,'incident-device',device,hour,{...point,category:input.category});
+    pushCooldown(store,'incident-network',network,hour,{category:input.category});
+    await writeStore(store);
+    sendJson(res,201,{pending:true,preliminary:urgent});
     return;
   }
 
   if (url.pathname === '/api/map-data' && req.method === 'GET') {
     const requested = url.searchParams.get('view') || 'year';
     const view = ['today', 'week', 'month', 'year'].includes(requested) ? requested : 'year';
-    writeStore(store);
-    sendJson(res, 200, publicSummary(store, view));
+    await writeStore(store);
+    const summary = publicSummary(store, view);
+    if (res.__publicApi) {
+      summary.alerts = [];
+      summary.companies = [];
+    }
+    sendJson(res, 200, summary);
     return;
   }
 
@@ -1456,7 +2015,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    writeStore(store);
+    await writeStore(store);
     sendJson(res, 200, areaDetails(store, lat, lng));
     return;
   }
@@ -1469,19 +2028,20 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/ticker' && req.method === 'GET') {
     const items = aggregateTickerItems(store);
-    writeStore(store);
+    await writeStore(store);
     sendJson(res, 200, { items });
     return;
   }
 
   if (url.pathname === '/api/legend-filter' && req.method === 'GET') {
     const score = Number(url.searchParams.get('score'));
-    if (![1, 2, 3, 4, 5, 6].includes(score)) {
+    const allowedScores = res.__publicApi ? [1, 2, 3, 4, 5] : [1, 2, 3, 4, 5, 6];
+    if (!allowedScores.includes(score)) {
       sendJson(res, 400, { error: 'Ungultige Kategorie' });
       return;
     }
 
-    writeStore(store);
+    await writeStore(store);
     sendJson(res, 200, legendFilterData(store, score));
     return;
   }
@@ -1537,7 +2097,7 @@ const server = http.createServer(async (req, res) => {
           attemptedCode: code || '(leer)',
           message: 'Gesperrter Admin-Login erneut versucht'
         });
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, 429, {
           error: 'Zu viele Admin-Login-Versuche. Bitte spaeter erneut versuchen.',
           retryAfterMinutes: Math.max(1, Math.ceil((cooldownExpiresAt(existingBlock) - Date.now()) / 60000)),
@@ -1556,7 +2116,7 @@ const server = http.createServer(async (req, res) => {
           remainingAttempts: result.remainingAttempts,
           message: result.blocked ? 'Admin-Login nach Fehlversuchen gesperrt' : 'Falsche Admin-Zugangsdaten eingegeben'
         });
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, result.blocked ? 429 : 401, {
           error: result.blocked ? 'Zu viele Admin-Login-Versuche. Bitte spaeter erneut versuchen.' : 'Admin-Code oder Admin-PIN ist falsch.',
           remainingAttempts: result.remainingAttempts,
@@ -1574,8 +2134,8 @@ const server = http.createServer(async (req, res) => {
         token,
         createdAt: new Date().toISOString()
       });
-      writeStore(store);
-      sendJson(res, 200, { token, admin: { name: 'Peter Krawitz', role: 'admin' } });
+      await writeStore(store);
+      sendJson(res, 200, { token, admin: { name: 'Administration', role: 'admin' } });
     } catch {
       logSecurityEvent(store, {
         kind: 'admin-login-error',
@@ -1583,7 +2143,7 @@ const server = http.createServer(async (req, res) => {
         scope: 'admin',
         message: 'Fehlerhafte Admin-Login-Anfrage'
       });
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -1594,9 +2154,10 @@ const server = http.createServer(async (req, res) => {
       const parsed = JSON.parse((await readBody(req)) || '{}');
       const token = String(parsed.token || getBearerToken(req));
       store.adminSessions = (store.adminSessions || []).filter((entry) => entry.token !== token);
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 200, { ok: true });
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -1644,9 +2205,10 @@ const server = http.createServer(async (req, res) => {
         );
       }
 
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 200, adminPayload(store));
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -1661,7 +2223,7 @@ const server = http.createServer(async (req, res) => {
     store.users = store.users.map((user) =>
       user.companyId === id ? { ...user, role: 'private', companyId: null, companyName: null } : user
     );
-    writeStore(store);
+    await writeStore(store);
     sendJson(res, 200, adminPayload(store));
     return;
   }
@@ -1743,9 +2305,10 @@ const server = http.createServer(async (req, res) => {
         store.users[index] = user;
       }
 
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 200, adminPayload(store));
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -1758,8 +2321,52 @@ const server = http.createServer(async (req, res) => {
     const id = url.searchParams.get('id') || '';
     store.users = store.users.filter((user) => user.id !== id);
     store.sessions = store.sessions.filter((session) => session.userId !== id);
-    writeStore(store);
+    await writeStore(store);
     sendJson(res, 200, adminPayload(store));
+    return;
+  }
+
+  if (url.pathname === '/api/admin/moderation' && req.method === 'POST') {
+    const admin = requireAdmin(req, res, store);
+    if (!admin) return;
+    try {
+      const parsed = JSON.parse((await readBody(req)) || '{}');
+      const id = String(parsed.id || '');
+      const report = (store.moderationReports || []).find((entry) => entry.id === id);
+      const incident = report?.kind === 'incident';
+      const allowed = incident ? ['approved','rejected','resolved'] : ['open','resolved','rejected'];
+      const status = allowed.includes(parsed.status) ? parsed.status : '';
+      if (incident && status === 'approved' && (report.status !== 'open' || parsed.verified !== true ||
+          Date.now() >= incidentExpiry(report))) {
+        sendJson(res,400,{error:'Nur aktuelle, unabhängig geprüfte Hinweise freigeben.'});
+        return;
+      }
+      if (!report || !status) {
+        sendJson(res, 400, { error: 'Moderationsfall oder Status ungueltig' });
+        return;
+      }
+      report.status = status;
+      report.reviewedAt = new Date().toISOString();
+      if (incident && status === 'approved') {
+        const same = store.moderationReports.find(r => r !== report && r.kind === 'incident' &&
+          r.status === 'approved' && r.reason === report.reason && incidentExpiry(r)>Date.now() &&
+          haversineMeters(r.lat,r.lng,report.lat,report.lng)<200);
+        if (same) {
+          same.count = (same.count || 1) + 1;
+          same.reviewedAt = report.reviewedAt;
+          if (incidentExpiry(report) > incidentExpiry(same)) {
+            same.expiresAt = report.expiresAt;
+            same.createdAt = report.createdAt;
+          }
+          store.moderationReports = store.moderationReports.filter(r => r !== report);
+        }
+      }
+      await writeStore(store);
+      sendJson(res, 200, adminPayload(store));
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
+    }
     return;
   }
 
@@ -1777,16 +2384,38 @@ const server = http.createServer(async (req, res) => {
 
       const snapped = snapToGrid(lat, lng);
       const cellId = cellIdFor(lat, lng);
-      const fingerprint = viewerFingerprint(req, cellId);
-      const latestSameCell = store.cooldowns.find((entry) => entry.kind === 'public-rating' && entry.fingerprint === fingerprint);
+      const device = anonymousDevice(req, res);
+      const deviceFingerprint = device.hash;
+      const ipFingerprint = requestFingerprint(req, 'public-rating-ip');
+      const cellFingerprint = ratingFingerprint('cell', `${deviceFingerprint}|${cellId}`);
+      const latestSameCell = activeCooldownEntry(store, 'public-rating-cell', cellFingerprint);
 
       if (latestSameCell) {
         sendJson(res, 429, {
           error: 'Zu viele Bewertungen in kurzer Zeit',
-          retryAfterMinutes: Math.ceil((PUBLIC_RATING_COOLDOWN_MS - (Date.now() - new Date(latestSameCell.createdAt).getTime())) / 60000)
+          reason: 'same-region-cooldown',
+          retryAfterMinutes: Math.max(1, Math.ceil((cooldownExpiresAt(latestSameCell) - Date.now()) / 60000))
         });
         return;
       }
+
+      const limit =
+        ratingLimit(store, 'public-rating-device', deviceFingerprint, 60 * 60 * 1000, PUBLIC_RATING_DEVICE_HOURLY_LIMIT, 'device-hour') ||
+        ratingLimit(store, 'public-rating-device', deviceFingerprint, 24 * 60 * 60 * 1000, PUBLIC_RATING_DEVICE_DAILY_LIMIT, 'device-day') ||
+        ratingLimit(store, 'public-rating-ip', ipFingerprint, 60 * 60 * 1000, PUBLIC_RATING_IP_HOURLY_LIMIT, 'ip-hour') ||
+        ratingLimit(store, 'public-rating-ip', ipFingerprint, 24 * 60 * 60 * 1000, PUBLIC_RATING_IP_DAILY_LIMIT, 'ip-day');
+      if (limit) {
+        sendJson(res, 429, {
+          error: 'Bewertungslimit erreicht. Bitte versuche es spaeter erneut.',
+          reason: limit.label,
+          retryAfterMinutes: limit.retryAfterMinutes
+        });
+        return;
+      }
+
+      const patternSignals = ratingPatternSignals(store, deviceFingerprint, score, snapped.lat, snapped.lng);
+      const reviewStatus = patternSignals.length ? 'held' : 'accepted';
+      const createdAt = new Date().toISOString();
 
       store.ratings.push({
         id: `rating-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
@@ -1794,19 +2423,83 @@ const server = http.createServer(async (req, res) => {
         lat: snapped.lat,
         lng: snapped.lng,
         score,
-        createdAt: new Date().toISOString(),
-        source: 'public'
+        createdAt,
+        source: 'public',
+        deviceHash: deviceFingerprint,
+        reviewStatus,
+        reviewSignals: patternSignals
       });
-      store.cooldowns.push({
-        kind: 'public-rating',
-        fingerprint,
+      pushCooldown(store, 'public-rating-cell', cellFingerprint, PUBLIC_RATING_COOLDOWN_MS, { cellId });
+      pushCooldown(store, 'public-rating-device', deviceFingerprint, PUBLIC_RATING_ACTIVITY_TTL_MS, {
         cellId,
+        lat: snapped.lat,
+        lng: snapped.lng,
+        score,
+        reviewStatus
+      });
+      pushCooldown(store, 'public-rating-ip', ipFingerprint, PUBLIC_RATING_ACTIVITY_TTL_MS, { cellId });
+      if (reviewStatus === 'held') {
+        logSecurityEvent(store, {
+          kind: 'public-rating-held',
+          scope: 'public-rating',
+          deviceFingerprint,
+          cellId,
+          signals: patternSignals
+        });
+      }
+      const releasedRatings = releaseCorroboratedRatings(store);
+
+      await writeStore(store);
+      const oneYearAgo = Date.now() - 365 * 24 * 60 * 60 * 1000;
+      const currentCluster = aggregateNearbyRatings(
+        acceptedRatings(store).filter((entry) => new Date(entry.createdAt).getTime() >= oneYearAgo)
+      ).find((cluster) => cluster.sourceCellIds.includes(cellId));
+      const independentCount = currentCluster ? currentCluster.independentCount : 0;
+      sendJson(res, 201, {
+        ok: true,
+        cellId: currentCluster ? currentCluster.cellId : cellId,
+        reviewStatus,
+        published: reviewStatus === 'accepted' && independentCount >= PUBLIC_CELL_MIN_RATINGS,
+        minimumRatings: PUBLIC_CELL_MIN_RATINGS,
+        currentRatings: independentCount,
+        releasedRatings,
+        clusterRadiusMeters: PUBLIC_CLUSTER_RADIUS_METERS
+      });
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/moderation-report' && req.method === 'POST') {
+    try {
+      const parsed = JSON.parse((await readBody(req)) || '{}');
+      const cellId = String(parsed.cellId || '').trim().slice(0, 80);
+      const reason = ['misleading', 'privacy', 'manipulation', 'other'].includes(parsed.reason)
+        ? parsed.reason
+        : 'other';
+      if (!cellId || !store.ratings.some((entry) => entry.cellId === cellId)) {
+        sendJson(res, 400, { error: 'Bewertungsregion nicht gefunden' });
+        return;
+      }
+      const fingerprint = requestFingerprint(req, 'moderation-report', cellId);
+      if (activeCooldownEntry(store, 'moderation-report', fingerprint)) {
+        sendJson(res, 429, { error: 'Diese Region wurde bereits zur Prüfung gemeldet.' });
+        return;
+      }
+      store.moderationReports.push({
+        id: `moderation-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        cellId,
+        reason,
+        status: 'open',
         createdAt: new Date().toISOString()
       });
-
-      writeStore(store);
-      sendJson(res, 201, { ok: true, cellId });
-    } catch {
+      pushCooldown(store, 'moderation-report', fingerprint, 1000 * 60 * 60 * 24, { cellId });
+      await writeStore(store);
+      sendJson(res, 201, { ok: true, message: 'Die Region wurde zur Moderationsprüfung vorgemerkt.' });
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -1846,9 +2539,10 @@ const server = http.createServer(async (req, res) => {
         isVisible: true
       });
       pushCooldown(store, 'fun-report', fingerprint, FUN_REPORT_COOLDOWN_MS, { cellId });
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 201, { ok: true });
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -1872,7 +2566,7 @@ const server = http.createServer(async (req, res) => {
           attemptedCode: code || '(leer)',
           message: 'Gesperrter Nutzer-Login erneut versucht'
         });
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, 429, {
           error: 'Zu viele Login-Versuche. Bitte spaeter erneut versuchen.',
           retryAfterMinutes: Math.max(1, Math.ceil((cooldownExpiresAt(existingBlock) - Date.now()) / 60000)),
@@ -1895,7 +2589,7 @@ const server = http.createServer(async (req, res) => {
           remainingAttempts: result.remainingAttempts,
           message: result.blocked ? 'Nutzer-Login nach Fehlversuchen gesperrt' : 'Falsche Nutzer-Zugangsdaten eingegeben'
         });
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, result.blocked ? 429 : 401, {
           error: result.blocked ? 'Zu viele Login-Versuche. Bitte spaeter erneut versuchen.' : 'Login-Code oder PIN ist falsch.',
           remainingAttempts: result.remainingAttempts,
@@ -1903,6 +2597,19 @@ const server = http.createServer(async (req, res) => {
           retryAfterMinutes: result.blocked ? Math.max(1, Math.ceil(result.blockMs / 60000)) : undefined,
           adminNotified: true
         });
+        return;
+      }
+
+      if (res.__securityApi && user.role !== 'company') {
+        logSecurityEvent(store, {
+          kind: 'security-app-role-rejected',
+          level: 'warning',
+          scope: 'security-app',
+          attemptedCode: code || '(leer)',
+          message: 'Privatkonto am Firmenzugang abgewiesen'
+        });
+        await writeStore(store);
+        sendJson(res, 403, { error: 'Dieser Zugang ist ausschließlich für freigeschaltete Sicherheitsdienste.' });
         return;
       }
 
@@ -1918,7 +2625,7 @@ const server = http.createServer(async (req, res) => {
         updateUserLocation(store, user.id, lat, lng);
       }
 
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 200, {
         token,
         user: {
@@ -1936,7 +2643,7 @@ const server = http.createServer(async (req, res) => {
         scope: 'user',
         message: 'Fehlerhafte Nutzer-Login-Anfrage'
       });
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -1961,7 +2668,7 @@ const server = http.createServer(async (req, res) => {
           attemptedCode: code || '(leer)',
           message: 'Gesperrte Privat-Registrierung erneut versucht'
         });
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, 429, {
           error: 'Zu viele Registrierungsversuche. Bitte spaeter erneut versuchen.',
           retryAfterMinutes: Math.max(1, Math.ceil((cooldownExpiresAt(existingBlock) - Date.now()) / 60000))
@@ -1988,7 +2695,7 @@ const server = http.createServer(async (req, res) => {
           remainingAttempts: result.remainingAttempts,
           message: result.blocked ? 'Privat-Registrierung nach Fehlversuchen gesperrt' : 'Privat-Registrierung mit unvollstaendigen Daten'
         });
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, result.blocked ? 429 : 400, {
           error: 'Bitte Name, gueltigen Login-Code und PIN im Format 00000aa angeben.',
           remainingAttempts: result.remainingAttempts,
@@ -2008,7 +2715,7 @@ const server = http.createServer(async (req, res) => {
           remainingAttempts: result.remainingAttempts,
           message: result.blocked ? 'Privat-Registrierung nach falscher E-Mail-Eingabe gesperrt' : 'Privat-Registrierung mit ungueltiger E-Mail'
         });
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, result.blocked ? 429 : 400, {
           error: 'Bitte eine gueltige E-Mail-Adresse angeben.',
           remainingAttempts: result.remainingAttempts,
@@ -2078,7 +2785,7 @@ const server = http.createServer(async (req, res) => {
         message: newsletterOptIn ? 'Neuer Privatnutzer mit vorbereiteter Newsletter-Einwilligung registriert' : 'Neuer Privatnutzer registriert'
       });
 
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 201, {
         token,
         user: {
@@ -2103,7 +2810,7 @@ const server = http.createServer(async (req, res) => {
         scope: 'registration',
         message: 'Fehlerhafte Registrierungsanfrage'
       });
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -2144,7 +2851,7 @@ const server = http.createServer(async (req, res) => {
       attemptedCode: user.code,
       message: 'Newsletter-Einwilligung bestaetigt'
     });
-    writeStore(store);
+    await writeStore(store);
     sendJson(res, 200, {
       ok: true,
       message: 'Newsletter-Anmeldung bestaetigt.',
@@ -2156,11 +2863,12 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/auth/logout' && req.method === 'POST') {
     try {
       const parsed = JSON.parse((await readBody(req)) || '{}');
-      const token = String(parsed.token || '');
+      const token = String(parsed.token || getBearerToken(req));
       store.sessions = store.sessions.filter((entry) => entry.token !== token);
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 200, { ok: true });
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -2175,6 +2883,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     const { user } = auth;
+    if (res.__securityApi && user.role !== 'company') {
+      sendJson(res, 403, { error: 'Nur für freigeschaltete Sicherheitsdienste' });
+      return;
+    }
     const activeSessionUserIds = new Set(store.sessions.map((entry) => entry.userId));
     const companyMembers = user.companyId
       ? store.users
@@ -2188,7 +2900,7 @@ const server = http.createServer(async (req, res) => {
           }))
       : [];
 
-    writeStore(store);
+    await writeStore(store);
     sendJson(res, 200, {
       user: {
         id: user.id,
@@ -2217,13 +2929,13 @@ const server = http.createServer(async (req, res) => {
       }
       if (auth.user.role !== 'company') {
         clearUserLocation(store, auth.user.id);
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, 200, { ok: true, sharing: false });
         return;
       }
       if (!share) {
         clearUserLocation(store, auth.user.id);
-        writeStore(store);
+        await writeStore(store);
         sendJson(res, 200, { ok: true, sharing: false });
         return;
       }
@@ -2233,9 +2945,10 @@ const server = http.createServer(async (req, res) => {
       }
 
       updateUserLocation(store, auth.user.id, lat, lng);
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 200, { ok: true, sharing: true });
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -2253,6 +2966,10 @@ const server = http.createServer(async (req, res) => {
 
       if (!auth) {
         sendJson(res, 401, { error: 'Nicht angemeldet' });
+        return;
+      }
+      if (auth.user.role !== 'company') {
+        sendJson(res, 403, { error: 'Warnmeldungen sind ausschließlich für freigeschaltete Sicherheitsdienste verfügbar.' });
         return;
       }
       if (!isFiniteLatLng(lat, lng)) {
@@ -2280,7 +2997,7 @@ const server = http.createServer(async (req, res) => {
         lng: snapped.lng,
         score: 6,
         alertType,
-        note,
+        note: '',
         createdAt,
         source: 'registered_alert_anonymized'
       };
@@ -2299,9 +3016,10 @@ const server = http.createServer(async (req, res) => {
       store.alertAudits = store.alertAudits || [];
       store.alertAudits.push(audit);
 
-      writeStore(store);
+      await writeStore(store);
       sendJson(res, 201, { ok: true });
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
       sendJson(res, 400, { error: 'JSON konnte nicht gelesen werden' });
     }
     return;
@@ -2330,16 +3048,43 @@ const server = http.createServer(async (req, res) => {
 
     const cutoff = Date.now() - 24 * 60 * 60 * 1000;
     const alerts = (store.alertAudits || [])
-      .filter((entry) => entry.reporter?.role === 'company' && new Date(entry.createdAt).getTime() >= cutoff)
+      .filter((entry) => (
+        entry.reporter?.role === 'company' &&
+        entry.reporter?.companyId === auth.user.companyId &&
+        new Date(entry.createdAt).getTime() >= cutoff
+      ))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    writeStore(store);
+    await writeStore(store);
     sendJson(res, 200, { members, alerts });
     return;
   }
 
   serveStatic(req, res);
+}
+
+let apiRequestQueue = Promise.resolve();
+const server = http.createServer((req, res) => {
+  const pathname = String(req.url || '/').split('?')[0];
+  const run = () => handleRequest(req, res);
+  const task = pathname.startsWith('/api/') && pathname !== '/api/public/weather'
+    ? (apiRequestQueue = apiRequestQueue.then(run, run))
+    : run();
+  Promise.resolve(task).catch((error) => {
+    console.error('Request fehlgeschlagen:', error.code || error.name);
+    if (!res.headersSent) sendJson(res, error instanceof StorageError ? error.status : 500, {
+      error: error instanceof StorageError ? error.message : 'Interner Serverfehler',
+      ...(error instanceof StorageError ? { code: error.code } : {})
+    });
+    else if (!res.writableEnded) res.end();
+  });
 });
 
-server.listen(PORT, () => {
-  console.log(`sicherodernicht lauft auf http://localhost:${PORT}`);
+server.listen(PORT, process.env.HOST || undefined, () => {
+  console.log(`sicherodernicht lauft auf http://localhost:${server.address().port}`);
+  console.log(`Speicher: ${STORAGE_CONFIG.mode}${STORAGE_CONFIG.mode === 'managed-simulated' ? ' · lokale Simulation · keine Cloud-Verbindung' : ''}`);
+});
+
+process.once('SIGTERM', () => {
+  server.close(() => { repository.close(); process.exit(0); });
+  setTimeout(() => process.exit(1), 10000).unref();
 });

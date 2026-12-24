@@ -1,0 +1,68 @@
+/* Transparent colour on the map, not another opaque sticker. */
+.ink-region { transition: fill 1400ms ease, fill-opacity 700ms ease; pointer-events:none; }
+.rating-review-popup .leaflet-popup-scrolled { overscroll-behavior:contain; scrollbar-width:thin; }
+.ink-region.is-ink-arriving { animation: inkSoak 5100ms ease both; }
+@keyframes inkSoak { 0%,52% { fill-opacity:0; } 100% { fill-opacity:var(--ink-opacity,.05); } }
+.ink-region-marker, .ink-private-marker { background:none; border:0; }
+.ink-map-label { width:100%; min-height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#24372e; text-shadow:0 1px 2px #fff,0 -1px 2px #fff,1px 0 2px #fff,-1px 0 2px #fff; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
+.ink-map-label strong { font-size:17px; line-height:1.2; font-weight:800; letter-spacing:-.04em; font-variant-numeric:tabular-nums; border-bottom:2px solid var(--ink-color); }
+.ink-map-label strong span { font-size:10px; margin-left:1px; }
+.ink-map-label small { font-size:10px; line-height:1.2; font-weight:700; margin-top:2px; }
+.ink-map-label.is-private { color:#445163; }
+.ink-map-label.is-private strong { border-bottom-style:dotted; }
+body[data-audience="senior"] .ink-map-label strong { font-size:20px; }
+body[data-audience="senior"] .ink-map-label small { font-size:12px; }
+.ink-region-marker:hover .ink-map-label, .ink-region-marker:focus-visible .ink-map-label,
+.ink-private-marker:hover .ink-map-label, .ink-private-marker:focus-visible .ink-map-label { border-radius:12px; background:#ffffffb8; }
+.ink-feedback-clip { position:fixed; z-index:3700; overflow:hidden; pointer-events:none; }
+.ink-feedback-clip .rating-map-stamp-feedback { position:absolute; }
+body.design-calm .rating-map-stamp-feedback .rating-map-stamp-face { animation: stampToGlitter 2100ms ease both; }
+body.design-calm .rating-map-stamp-feedback .stamp-ink { background:transparent; box-shadow:none; border-width:2px; text-shadow:0 1px 3px #fff,0 -1px 3px #fff; }
+body.design-calm .rating-map-stamp-feedback .stamp-glint,
+body.design-calm .rating-map-stamp-feedback .stamp-twinkle,
+body.design-calm .rating-map-stamp-feedback .rating-map-stamp-rings { display:none; }
+body.design-calm .rating-map-stamp-feedback .stamp-votes,
+body.design-calm .rating-map-stamp-feedback .stamp-private-label { background:#ffffff80; box-shadow:none; }
+body.design-calm .rating-map-stamp-feedback .rating-map-stamp-label { animation:inkReceipt 5400ms ease both; background:#ffffffe8; box-shadow:none; }
+body.design-calm .is-action-feedback .rating-map-stamp-face .modern-stamp { --stamp-size:54px; }
+body.design-calm .is-action-feedback .rating-map-stamp-face .stamp-value { font-size:20px; }
+body.design-calm .is-action-feedback .rating-map-stamp-label { display:none; }
+.ink-glitter { position:absolute; left:50%; top:50%; width:0; height:0; pointer-events:none; }
+.ink-flake { position:absolute; left:0; top:0; width:var(--flake-size); height:calc(var(--flake-size) * .64); border-radius:2px; background:var(--ink-color,#87929f); box-shadow:0 0 0 1px #ffffffc9,0 2px 3px #263c4938; opacity:0; animation:inkScatter 3400ms calc(1700ms + var(--flake-delay)) linear both; }
+.ink-puff,.ink-shockwave { position:absolute; left:0; top:0; width:100px; height:100px; border-radius:50%; opacity:0; }
+.ink-puff { background:radial-gradient(circle,transparent 8%,var(--ink-color) 44%,transparent 72%); animation:inkPuff 1200ms 1700ms ease-out both; }
+.ink-shockwave { border:3px solid var(--ink-color); box-shadow:0 0 0 2px #ffffffa6; animation:inkShockwave 1100ms 1700ms ease-out both; }
+.ink-flake:nth-child(3n) { border-radius:50%; }
+.ink-flake.is-spark { clip-path:polygon(50% 0,63% 37%,100% 50%,63% 63%,50% 100%,37% 63%,0 50%,37% 37%); height:var(--flake-size); }
+.is-region-settling .ink-flake { animation-name:inkSettle; }
+@keyframes inkSettle {
+  0% { opacity:0; transform:translate(-50%,-50%) scale(.4); animation-timing-function:cubic-bezier(.12,.7,.22,1); }
+  8% { opacity:1; }
+  30% { opacity:1; transform:translate(calc(-50% + var(--flake-x)),calc(-50% + var(--flake-y) - 12px)) scale(1.15) rotate(calc(var(--flake-turn) * .5)); animation-timing-function:ease-in-out; }
+  78% { opacity:.85; transform:translate(calc(-50% + var(--land-x)),calc(-50% + var(--land-y))) scale(.45) rotate(var(--flake-turn)); }
+  100% { opacity:0; transform:translate(calc(-50% + var(--land-x)),calc(-50% + var(--land-y))) scale(.15) rotate(var(--flake-turn)); }
+}
+@keyframes stampToGlitter {
+  0%,55% { opacity:1; transform:scale(1) rotate(0); }
+  66% { opacity:1; transform:scale(.92,1.08) rotate(-7deg); }
+  76% { opacity:1; transform:scale(1.12,.86) rotate(5deg); }
+  84% { opacity:1; transform:scale(.82,1.13) rotate(-3deg); }
+  100% { opacity:0; transform:scale(1.5) rotate(8deg); }
+}
+@keyframes inkPuff { 0% { opacity:0; transform:translate(-50%,-50%) scale(.2); } 18% { opacity:.38; } 100% { opacity:0; transform:translate(-50%,-50%) scale(2.5); } }
+@keyframes inkShockwave { 0% { opacity:.7; transform:translate(-50%,-50%) scale(.25); } 100% { opacity:0; transform:translate(-50%,-50%) scale(2.8); } }
+@keyframes inkScatter {
+  0% { opacity:0; transform:translate(-50%,-50%) scale(.4) rotate(0); animation-timing-function:cubic-bezier(.12,.7,.22,1); }
+  8% { opacity:1; }
+  32% { opacity:1; transform:translate(calc(-50% + var(--flake-x) * .83),calc(-50% + var(--flake-y) * .83 - 12px)) scale(1.15) rotate(calc(var(--flake-turn) * .55)); animation-timing-function:ease-in-out; }
+  72% { opacity:.9; transform:translate(calc(-50% + var(--flake-x)),calc(-50% + var(--flake-y))) scale(1) rotate(var(--flake-turn)); }
+  100% { opacity:0; transform:translate(calc(-50% + var(--flake-x) * .95),calc(-50% + var(--flake-y) + 24px)) scale(.6) rotate(calc(var(--flake-turn) + 80deg)); }
+}
+@keyframes inkReceipt { 0% { opacity:0; } 14%,78% { opacity:1; } 100% { opacity:0; } }
+@media (prefers-reduced-motion:reduce) {
+  .ink-region { transition:none; }
+  .ink-region.is-ink-arriving { animation:none; }
+  .ink-glitter { display:none; }
+  body.design-calm .rating-map-stamp-feedback .rating-map-stamp-face,
+  body.design-calm .rating-map-stamp-feedback .rating-map-stamp-label { animation:none; opacity:1; }
+}

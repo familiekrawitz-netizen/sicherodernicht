@@ -1,0 +1,65 @@
+/* One visual language for community values and the personal, still private contribution. */
+.modern-stamp {
+  --stamp-paper: #f6e7b8;
+  --stamp-ink-color: #6b4b10;
+  --stamp-edge: #cfad58;
+  position: relative;
+  display: inline-block;
+  width: var(--stamp-size, 54px);
+  height: var(--stamp-size, 54px);
+  color: var(--stamp-ink-color);
+  vertical-align: middle;
+  isolation: isolate;
+}
+.modern-stamp.tone-great { --stamp-paper: #c6ebd9; --stamp-ink-color: #17583f; --stamp-edge: #68ae8a; }
+.modern-stamp.tone-good { --stamp-paper: #e0efcb; --stamp-ink-color: #36591f; --stamp-edge: #91b568; }
+.modern-stamp.tone-poor { --stamp-paper: #f8d9bf; --stamp-ink-color: #863c16; --stamp-edge: #d48b58; }
+.modern-stamp.tone-bad { --stamp-paper: #f5d1d3; --stamp-ink-color: #8f2f40; --stamp-edge: #ce828b; }
+.modern-stamp.tone-private { --stamp-paper: #e6e9ed; --stamp-ink-color: #424d5e; --stamp-edge: #a8b1bd; }
+.stamp-ink {
+  position: absolute;
+  inset: 3px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 1px;
+  color: var(--stamp-ink-color);
+  border: 1.5px solid var(--stamp-edge);
+  border-radius: 40% 44% 38% 43%;
+  background: var(--stamp-paper);
+  box-shadow: 0 0 0 2px #fff, 0 3px 7px #253d3526, inset 0 2px 1px #ffffff80;
+  transform: rotate(var(--stamp-rotate, -5deg));
+  overflow: hidden;
+}
+.stamp-value { position: relative; z-index: 1; font: 800 calc(var(--stamp-size, 54px) * .34)/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; letter-spacing: -.06em; font-variant-numeric: tabular-nums; }
+.stamp-star { font-size: calc(var(--stamp-size, 54px) * .2); margin-top: -9px; }
+.stamp-glint { position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(115deg, transparent 25%, #ffffffa0 50%, transparent 75%); transform: translateX(-150%); animation: stickerGlint 11s ease-in-out infinite; animation-delay: var(--glint-delay, -3s); }
+.stamp-votes, .stamp-private-label { position: absolute; z-index: 2; bottom: -4px; right: -5px; min-width: 20px; padding: 3px 5px; border: 1px solid #d5dce0; border-radius: 8px; color: #34434b; background: #fff; box-shadow: 0 1px 4px #253d351a; text-align: center; font: 750 11px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+.stamp-private-label { right: 50%; transform: translateX(50%); bottom: -8px; white-space: nowrap; color: #424d5e; }
+.stamp-twinkle { position: absolute; right: -9px; top: -10px; color: var(--stamp-ink-color); font-style: normal; opacity: 0; pointer-events: none; }
+.modern-stamp.is-stamping .stamp-ink { animation: stickerPress 650ms cubic-bezier(.22,.75,.2,1) both; }
+.modern-stamp.is-stamping .stamp-twinkle { animation: stickerTwinkle 950ms 180ms ease-out both; }
+.modern-stamp.tone-private .stamp-glint { animation-iteration-count:1; animation-delay:0s; }
+.modern-stamp.variant-post .stamp-ink { border-radius: 50%; border: 3px double var(--stamp-ink-color); box-shadow: 0 0 0 2px white, 0 3px 7px #253d3526; }
+.modern-stamp.variant-airmail .stamp-ink { border-radius: 10px 16px 10px 10px; }
+.modern-stamp.variant-airmail .stamp-ink::after { content: ''; position: absolute; top: 0; right: 0; width: 11px; height: 11px; background: #ffffffb3; border-radius: 0 0 0 5px; }
+@keyframes stickerPress {
+  0% { opacity: 0; transform: translateY(-18px) rotate(-12deg) scale(1.16); }
+  45% { opacity: 1; transform: translateY(1px) rotate(var(--stamp-rotate, -5deg)) scale(1.035,.95); }
+  72% { transform: translateY(-1px) rotate(var(--stamp-rotate, -5deg)) scale(.99,1.015); }
+  100% { opacity: 1; transform: translateY(0) rotate(var(--stamp-rotate, -5deg)) scale(1); }
+}
+@keyframes stickerTwinkle {
+  0% { opacity: 0; transform: translate(-7px,8px) scale(.5) rotate(-25deg); }
+  38% { opacity: .8; }
+  100% { opacity: 0; transform: translate(5px,-9px) scale(1) rotate(20deg); }
+}
+@keyframes stickerGlint {
+  0%, 74% { transform: translateX(-150%); }
+  90%, 100% { transform: translateX(150%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .modern-stamp *, .modern-stamp.is-stamping .stamp-ink, .modern-stamp.is-stamping .stamp-twinkle { animation: none !important; }
+  .stamp-ink { opacity: 1; }
+  .stamp-twinkle, .stamp-glint { display: none; }
+}

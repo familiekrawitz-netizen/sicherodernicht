@@ -2,13 +2,27 @@
   "name": "sicherodernicht",
   "short_name": "Sicher?",
   "description": "Ortsbezogene Sicherheits- und Wohlbefindensbewertung",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
   "background_color": "#f4f7fb",
   "theme_color": "#102033",
   "lang": "de-DE",
+  "categories": ["navigation", "lifestyle", "social"],
+  "shortcuts": [
+    {
+      "name": "Karte öffnen",
+      "short_name": "Karte",
+      "url": "/#mapSection"
+    },
+    {
+      "name": "Ort bewerten",
+      "short_name": "Bewerten",
+      "url": "/#ratingCard"
+    }
+  ],
   "icons": [
     {
       "src": "/icons/icon-192.png",

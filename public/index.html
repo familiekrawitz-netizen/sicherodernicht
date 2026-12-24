@@ -7,78 +7,187 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="sicherodernicht" />
     <meta name="theme-color" content="#102033" />
+    <meta name="description" content="Anonym und schnell erfahren, wie Menschen Orte erleben – für sichere Wege und schöne Entdeckungen." />
     <title>sicherodernicht</title>
+    <script src="./local-entry.js"></script>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/icon-180.png" />
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/stamps.css" />
+    <link rel="stylesheet" href="/design.css" />
+    <link rel="stylesheet" href="/ink.css" />
   </head>
-  <body class="design-friendly">
+  <body class="design-friendly design-calm public-app" data-app-mode="public">
+    <a class="skip-link" href="#mapSection">Direkt zur Karte</a>
     <div class="shell">
       <header class="topbar compact-topbar">
         <div class="brand-block">
           <p class="eyebrow subtle-eyebrow" data-i18n="brandClaim">Sicher unterwegs. Schöne Orte teilen.</p>
-          <h1>sicherodernicht</h1>
+          <h1><svg aria-hidden="true" viewBox="0 0 40 44" width="38" height="42"><path fill="#107968" d="M20 43S2 29 2 18a18 18 0 1 1 36 0c0 11-18 25-18 25Z"/><g fill="#fff"><circle cx="14" cy="15" r="2"/><circle cx="26" cy="15" r="2"/></g><path d="M12 22q8 10 16 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>sicherodernicht</h1>
         </div>
         <div class="topbar-actions">
           <button id="languageToggle" class="ghost-button language-toggle topbar-button" type="button" aria-label="Sprache wechseln">
             <span>🇩🇪</span>
             <span>DE</span>
           </button>
-          <button id="loginButton" class="ghost-button topbar-button login-chip" type="button">Login</button>
+          <button id="loginButton" class="ghost-button topbar-button login-chip hidden" type="button" aria-hidden="true" tabindex="-1">Login</button>
         </div>
       </header>
       <div id="loginPopover" class="login-popover hidden"></div>
-
       <main class="layout">
         <section class="primary-column">
           <section class="hero-card glass">
-            <div id="viewSwitcher" class="view-switcher" aria-label="Zeitraum"></div>
-            <h2 data-i18n="heroTitle">Bin ich hier sicher? Wo ist es schön? Sag es mir!</h2>
-            <p class="hero-copy" data-i18n="heroCopy">
-              Teile mit anderen, wie Du dich an einem bestimmten Ort gefühlt hast und wo Du viel Spaß hattest. Die Karte zeigt Dir, wie andere Menschen die Umgebung bewerten, ohne bestimmte Geschäfte oder Personen herauszustellen.
-            </p>
+            <form id="searchForm" class="search-form" role="search">
+              <label class="visually-hidden" for="searchInput">Ort oder Adresse suchen</label>
+              <input id="searchInput" type="search" required maxlength="160" enterkeyhint="search" autocomplete="off" spellcheck="false" aria-label="Ort oder Adresse suchen" />
+              <button class="ghost-button" type="submit" data-i18n="search">Suchen</button>
+            </form>
+            <div id="destinationStatus" role="status"></div>
+            <div id="searchResults" class="search-results" role="status" aria-live="polite"></div>
+            <button type="button" class="hidden" id="returnDestination"></button>
             <div class="toolbar">
               <button id="locateBtn" class="primary-button location-action" type="button" aria-label="Mein Standort freigeben, zentrieren und anzeigen">
-                <span class="location-action-icon" aria-hidden="true">📍</span>
+                <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/><path d="M12 0v4m0 16v4M0 12h4m16 0h4"/></svg>
                 <span class="location-action-copy">
                   <span class="location-action-title" data-i18n="locateMe">Mein Standort</span>
                   <span class="location-action-sub" data-i18n="locateActionHint">freigeben · zentrieren · anzeigen</span>
                 </span>
               </button>
+              <details id="locationDisclosure" class="location-disclosure location-details">
+                <summary>
+                  <span aria-hidden="true">📍</span>
+                  <span data-i18n="locationDisclosureCompact">Standort mit Freigabe · Datenschutz</span>
+                  <span class="location-details-link" data-i18n="details">Details</span>
+                </summary>
+                <p id="locationDisclosureDetail" data-i18n="locationDisclosureDefault">
+                  Bei bestehender Freigabe wird dein Standort beim Öffnen einmal abgefragt.
+                </p>
+              </details>
               <button id="currentAlertsBtn" class="current-alerts-button hidden" type="button">0 aktuelle Meldungen</button>
             </div>
-            <p id="locationDisclosure" class="location-disclosure">
-              Standort wird erst nach deinem Tippen abgefragt. Er wird zum Zentrieren, Anzeigen und Bewerten deiner Umgebung genutzt.
-            </p>
+            <div id="locationHelp" class="location-help hidden" aria-live="polite"></div>
             <div id="offlineNotice" class="offline-notice hidden" data-i18n="offlineNotice" aria-live="polite">
               Offline: Karten, aktuelle Bewertungen und Warnmeldungen können eingeschränkt sein.
             </div>
-
-            <section class="map-panel compact-map">
-              <div id="alertStrip" class="alert-strip hidden"></div>
-              <div class="ticker-wrap">
-                <a id="companyTicker" href="/sicherheit.html" class="company-ticker" aria-label="Sicherheitsunternehmen"></a>
-              </div>
-              <div id="map"></div>
-            </section>
-
-            <form id="searchForm" class="search-form">
-              <input id="searchInput" type="search" autocomplete="off" spellcheck="false" />
-              <button class="ghost-button" type="submit" data-i18n="search">Suchen</button>
-            </form>
-            <div id="searchResults" class="search-results"></div>
-
+            <div id="connectionNotice" class="offline-notice hidden" role="status">
+              <span data-i18n="connectionUnavailable">Aktuelle Daten sind nicht erreichbar. Angezeigte Daten können veraltet sein.</span>
+              <button id="retryConnectionBtn" class="ghost-button" type="button" data-i18n="retryConnection">Erneut laden</button>
+            </div>
             <section id="registeredPanel" class="panel-card hidden">
               <button id="logoutButton" class="text-button hidden" type="button" data-i18n="logout">Logout</button>
               <div id="authPanel" class="auth-panel"></div>
               <div id="companyPanel" class="company-panel hidden"></div>
             </section>
 
-            <div class="rating-card">
+          </section>
+          <section class="map-card glass">
+            <div class="place-head" id="overview">
+              <h2 id="placeName" dir="auto" tabindex="-1">Kartenmitte</h2>
+              <button id="incidentOpen" type="button" data-i18n="incidentOpen">Ereignis melden</button>
+            </div>
+            <div role="status" id="incidentResult"></div>
+            <div id="areaMood" role="status" class="hidden"></div>
+            <div class="warning-tools">
+              <span id="warningStatus"></span>
+            </div>
+            <div id="warningSummary" role="status" class="hidden"></div>
+            <section id="weatherPanel">
+              <div id="weatherStatus" role="status">DWD · Wetterdaten werden geladen …</div>
+              <div id="weatherItems"></div>
+              <div id="sourceDemo" class="hidden"></div>
+            </section>
+            <div class="map-section-heading">
+              <h2 data-i18n="communityMapTitle">Bewertungen im Zeitraum</h2>
+              <div id="viewSwitcher" class="view-switcher" aria-label="Zeitraum"></div>
+            </div>
+            <section id="mapSection" class="map-panel compact-map">
+              <div id="alertStrip" class="alert-strip hidden"></div>
+              <div id="demoNotice" class="demo-notice hidden" role="status">
+                <span aria-hidden="true">◇</span>
+                <span data-i18n="demoNotice">Beispieldaten · keine echten Lagehinweise</span>
+              </div>
+              <div id="mapEmptyState" class="map-empty-state hidden">
+                <span aria-hidden="true">⌖</span>
+                <strong data-i18n="mapEmptyTitle">Hier beginnt die Community-Karte</strong>
+                <small data-i18n="mapEmptyCopy">Noch keine bestätigten Bewertungen in dieser Ansicht. Wähle einen Ort und trage anonym bei.</small>
+              </div>
+              <div id="map" role="region" aria-label="Karte mit bewerteten Regionen. Stempel zeigen Durchschnittswert und Anzahl der Bewertungen."></div>
+            </section>
+
+            <div class="map-next">
+              <span data-i18n="mapInstruction">Tippe auf die Karte, um einen Ort zu wählen.</span>
+              <button id="mapRate" type="button" class="hidden" data-scroll-target="ratingCard" data-i18n="rateHere">Hier bewerten</button>
+            </div>
+            <dialog id="incidentDialog" aria-labelledby="incidentTitle">
+              <form id="incidentForm">
+                <div class="incident-head">
+                  <h2 id="incidentTitle" data-i18n="incidentOpen">Ereignis melden</h2>
+                  <button type="button" id="incidentClose" aria-label="Schließen">×</button>
+                </div>
+                <strong data-i18n="incidentHelp">Kein Notruf. Bei akuter Gefahr in Deutschland 112 oder 110 anrufen.</strong>
+                <fieldset id="incidentLocation">
+                  <legend data-i18n="incidentWhere">Wo ist es passiert?</legend>
+                  <div class="origin-choices">
+                    <label><input type="radio" name="origin" value="gps" checked><span data-i18n="locateMe">Mein Standort</span></label>
+                    <label><input type="radio" name="origin" value="street"><span data-i18n="originStreet">Adresse</span></label>
+                    <label id="incidentMapOption"><input type="radio" name="origin" value="map"><span data-i18n="originMap">Kartenort</span></label>
+                  </div>
+                  <button type="button" id="incidentLocate" data-i18n="incidentLocate">Standort bestimmen</button>
+                  <div id="incidentSearch" class="hidden">
+                    <div class="street-row">
+                      <input id="incidentQuery" type="search" maxlength="160" autocomplete="off" enterkeyhint="search">
+                      <button type="button" id="incidentFind" data-i18n="search">Suchen</button>
+                    </div>
+                    <small data-i18n="incidentProvider">Suche über die App und OpenStreetMap. Bitte Hausnummer und Ort ergänzen.</small>
+                    <div id="incidentMatches"></div>
+                  </div>
+                  <p id="incidentPlace" role="status"></p>
+                </fieldset>
+                <fieldset id="incidentCategories">
+                  <legend data-i18n="incidentChoose">Was ist passiert?</legend>
+                  <div class="category-choices"></div>
+                </fieldset>
+                <p id="publicationHint" role="status"></p>
+                <label><input type="checkbox" required name="witnessed"><span data-i18n="incidentConfirm">Ich habe das Ereignis gerade selbst am markierten Ort beobachtet.</span></label>
+                <details id="incidentPrivacy"><summary data-i18n="incidentDetails">Sichtbarkeit &amp; Datenschutz</summary><small data-i18n="incidentPrivacy"></small></details>
+                <p id="incidentFeedback" role="status"></p>
+                <button type="submit" data-i18n="incidentSend">Hinweis senden</button>
+                <button type="button" id="incidentCancel" data-i18n="incidentCancel">Abbrechen</button>
+              </form>
+            </dialog>
+            <details id="incidentHistory">
+              <summary><span data-i18n="historyTitle">Ereignisverlauf</span> <span id="historyCount"></span></summary>
+              <small data-i18n="historyHint">Geprüfte frühere Meldungen im Kartenausschnitt. Violette Flächen zeigen ungefähre Bereiche, keine akuten Warnungen. Ältere Farben verblassen.</small>
+              <select id="historyRange" aria-label="Zeitraum im Verlauf">
+                <option value="7">7 Tage</option>
+                <option value="30">30 Tage</option>
+                <option value="180" selected>180 Tage</option>
+              </select>
+              <div id="historyRows"></div>
+            </details>
+            <div class="demo-actions">
+              <button id="previewWarning" class="hidden" type="button">Warnung testen</button>
+              <button id="previewMore" class="hidden" type="button">Demo +1</button>
+            </div>
+            <div id="sentToast" class="sent-toast hidden" aria-hidden="true">Meldung gesendet</div>
+            <p id="debugStatus" class="debug-status hidden">Diagnose bereit</p>
+          </section>
+          <section class="hero-card glass contribute">
+            <div id="ratingLocation" class="rating-location" role="status" aria-live="polite">
+              <span class="rating-location-icon" aria-hidden="true">⌖</span>
+              <span>
+                <small data-i18n="ratingLocationLabel">Du bewertest</small>
+                <strong id="ratingLocationText" data-i18n="ratingLocationUnset">Noch keinen Ort gewählt</strong>
+              </span>
+              <button class="rating-location-action" type="button" data-scroll-target="mapSection" data-i18n="chooseOnMap">Ort wählen</button>
+            </div>
+            <p id="ratingAvailability" class="rating-availability" aria-live="polite"></p>
+
+            <div id="ratingCard" class="rating-card">
               <div class="rating-header">
                 <div>
-                  <span class="label" data-i18n="quickRate">Schnell bewerten</span>
+                  <h2 class="rating-question" data-i18n="ratingQuestion">Wie fühlt es sich hier an?</h2>
                   <div class="rating-tools">
                     <button id="funToggle" class="fun-invite" type="button" aria-expanded="false">
                       <span class="fun-invite-icon" aria-hidden="true">✦</span>
@@ -88,13 +197,25 @@
                       </span>
                       <span class="fun-invite-arrow" aria-hidden="true">⌄</span>
                     </button>
-                    <p class="rating-invite-line" data-i18n="ratingInvite">Wie ist es hier? Teile es mit Anderen:</p>
                   </div>
                 </div>
               </div>
               <div id="ratingButtons" class="rating-buttons"></div>
+              <p id="submitStatus" class="status-line" role="status" aria-live="polite" aria-atomic="true"></p>
+              <div id="funButtons" class="fun-buttons hidden"></div>
+              <div class="rating-trust-chips" aria-label="Hinweise zur Bewertung">
+                <span data-i18n="trustRegion">Region · ca. 175 m</span>
+                <span data-i18n="trustThreshold">Öffentlich ab 3</span>
+                <span data-i18n="trustSubjective">Subjektiver Eindruck</span>
+              </div>
+              <details class="journey-guide">
+                <summary data-i18n="heroTitle">Wie funktioniert es?</summary>
+                <p class="journey-summary" data-i18n="journeySummary">Ort wählen → Eindruck bewerten → anonym beitragen</p>
+                <p class="hero-copy" data-i18n="heroCopy">Teile mit anderen, wie Du dich an einem bestimmten Ort gefühlt hast und wo Du viel Spaß hattest. Die Karte zeigt Dir, wie andere Menschen die Umgebung bewerten, ohne bestimmte Geschäfte oder Personen herauszustellen.</p>
+                <p class="hero-copy" data-i18n="ratingPrivacyDetail">Öffentlich erscheinen nur zusammengefasste Regionen mit mindestens drei unabhängigen Bewertungen. Dein grauer Stempel ist vorher nur für dich sichtbar. Die Werte sind subjektiv und keine Sicherheitsgarantie.</p>
+              </details>
               <div class="danger-row">
-                <button id="mainDangerBtn" class="score-button score-6 is-locked score-button-stack" type="button">
+              <button id="mainDangerBtn" class="score-button score-6 is-locked score-button-stack hidden" type="button" aria-hidden="true" tabindex="-1">
                   <span class="score-main">6</span>
                   <span class="score-sub" data-i18n="dangerButton">aktuelle Gefahr</span>
                   <span class="score-note" data-i18n="dangerOnly">Nur für registrierte Nutzer</span>
@@ -103,27 +224,22 @@
                   Bei Gefahr immer zuerst <strong>Polizei Tel.: 110</strong> oder <strong>Feuerwehr Tel.: 112</strong> anrufen!
                 </p>
               </div>
-              <div id="funButtons" class="fun-buttons hidden"></div>
-            </div>
-
-            <div class="toolbar compact">
-              <a class="outline-button security-link-button" href="/sicherheit.html">
-                <span class="security-link-text">
-                  <span class="security-scan-title" data-i18n="needSecurityLead">Ich brauche mehr Sicherheit!</span>
-                  <span class="security-scan-sub" data-i18n="needSecurityMore">Partner und Hilfsangebote öffnen</span>
+              <a class="security-cta" href="/mehr-sicherheit.html">
+                <span class="security-cta-icon" aria-hidden="true">🛡</span>
+                <span class="security-cta-copy">
+                  <strong data-i18n="needSecurityLead">Ich brauche mehr Sicherheit!</strong>
+                  <small data-i18n="needSecurityMore">Partner und Hilfsangebote öffnen</small>
                 </span>
+                <span class="security-cta-arrow" aria-hidden="true">→</span>
               </a>
             </div>
 
-            <p id="submitStatus" class="status-line"></p>
-            <div id="locationHelp" class="location-help hidden" aria-live="polite"></div>
-            <div id="sentToast" class="sent-toast hidden" aria-live="polite">Meldung gesendet</div>
-            <p id="debugStatus" class="debug-status hidden">Diagnose bereit</p>
+
           </section>
         </section>
 
         <aside class="sidebar">
-          <section class="panel-card">
+          <section id="reportsPanel" class="panel-card">
             <div class="panel-head">
               <h3 data-i18n="orientation">Aktuelle Meldungen</h3>
               <span class="mini-dot"></span>
@@ -143,41 +259,34 @@
                 <p data-i18n="bannerCopy">Präsentiert von der Berliner Initiative sichere Stadt e.V.</p>
               </div>
             </div>
-            <a class="ad-card partner-sponsor-card" href="/sicherheit.html" aria-label="Dieser Service für Dich wurde ermöglicht durch KUHR-Security und K.I.S.S.-Security">
-              <span class="partner-sponsor-mark">Partner</span>
-              <span class="partner-sponsor-marquee" aria-hidden="true">
-                <span class="sponsor-run">
-                  <span class="sponsor-prefix">Dieser Service für Dich wurde ermöglicht durch</span>
-                  <span class="sponsor-name sponsor-kuhr">KUHR-Security</span>
-                  <span class="sponsor-plus">×</span>
-                  <span class="sponsor-name sponsor-kiss">K.I.S.S.-Security</span>
-                </span>
-                <span class="sponsor-run">
-                  <span class="sponsor-prefix">Dieser Service für Dich wurde ermöglicht durch</span>
-                  <span class="sponsor-name sponsor-kuhr">KUHR-Security</span>
-                  <span class="sponsor-plus">×</span>
-                  <span class="sponsor-name sponsor-kiss">K.I.S.S.-Security</span>
-                </span>
-              </span>
-            </a>
           </section>
         </aside>
       </main>
 
+      <nav class="mobile-action-dock" aria-label="Schnellnavigation">
+        <button type="button" data-scroll-target="searchForm"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 7 7"/></svg><span data-i18n="dockSearch">Suche</span></button>
+        <button type="button" data-scroll-target="mapSection"><span aria-hidden="true">⌖</span><span data-i18n="dockMap">Karte</span></button>
+        <button type="button" data-scroll-target="ratingCard"><span aria-hidden="true">★</span><span data-i18n="dockRate">Bewerten</span></button>
+        <button type="button" data-scroll-target="incidentHistory"><span aria-hidden="true">◌</span><span data-i18n="dockReports">Verlauf</span></button>
+      </nav>
+
       <footer class="site-footer">
         <a class="footer-link" href="/impressum.html">Impressum</a>
         <a class="footer-link" href="/datenschutz.html">Datenschutz</a>
+        <a class="footer-link" href="/community-richtlinien.html">Community-Regeln</a>
+        <button id="installAppButton" class="footer-link footer-button hidden" type="button" data-i18n="installApp">Als App installieren</button>
+        <p id="installHelp" class="hidden" role="status" data-i18n="installIosHint"></p>
         <button id="cookieSettingsBtn" class="footer-link footer-button" type="button">Cookie-Einstellungen</button>
       </footer>
     </div>
 
-    <section id="consentBanner" class="consent-banner hidden" aria-live="polite">
+    <section id="consentBanner" class="consent-banner hidden" role="dialog" aria-modal="true" aria-labelledby="consentTitle">
       <div class="consent-card">
         <div>
-          <strong>Datenschutz-Einstellungen</strong>
+          <strong id="consentTitle">Datenschutz-Einstellungen</strong>
           <p>
-            Wir nutzen notwendige Speicherungen fur die Funktion der App. Komfortspeicherungen merken Sprache,
-            Login-Code und Standort-Teilen-Einstellungen nur, wenn du zustimmst. Die PIN wird nicht gespeichert.
+            Wir speichern, was für die App nötig ist. Nur mit deiner Zustimmung merken wir uns auch Sprache,
+            Login-Code und Einstellungen zur Standortfreigabe. Die PIN speichern wir nicht.
           </p>
         </div>
         <div class="consent-options">
@@ -200,6 +309,12 @@
     </section>
 
     <script src="/vendor/leaflet/leaflet.js"></script>
+    <script src="/requests.js"></script>
+    <script src="/motion.js"></script>
+    <script src="/stamps.js"></script>
+    <script src="/ink.js"></script>
+    <script src="/orientation.js"></script>
+    <script src="/weather.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>
