@@ -93,6 +93,9 @@ const IS_PRODUCTION = String(process.env.NODE_ENV || '').toLowerCase() === 'prod
 const DEMO_MODE = String(process.env.DEMO_MODE || (IS_PRODUCTION ? 'false' : 'true')).toLowerCase() === 'true';
 if (IS_PRODUCTION && DEMO_MODE) throw new Error('DEMO_MODE darf in Produktion nicht aktiviert werden.');
 const STORAGE_CONFIG = storageConfig();
+if (IS_PRODUCTION && (STORAGE_CONFIG.mode !== 'postgres' || !TEST_ACCESS_CODE)) {
+  throw new Error('Testdienst benötigt PostgreSQL und Passwortschutz.');
+}
 const TEST_ACCESS_MAX_FAILURES = 5;
 const testAccessAttempts = new Map();
 let repository;
@@ -201,6 +204,11 @@ const defaultStore = () => ({
 });
 
 function ensureFiles() {
+  if (STORAGE_CONFIG.mode === 'postgres') {
+    antiAbuseSecret = process.env.ANTI_ABUSE_SECRET.trim();
+    repository = require('./lib/postgres').openPostgres(process.env.DATABASE_URL);
+    return;
+  }
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
@@ -253,9 +261,10 @@ function ensureFiles() {
 async function readStore() {
   try {
     const row = await repository.read();
+    const original = JSON.stringify(row.payload);
     const store = normalizeStore({ ...defaultStore(), ...row.payload });
     Object.defineProperty(store, storeRevision, { value: row.revision, writable: true });
-    Object.defineProperty(store, storeOriginal, { value: JSON.stringify(row.payload), writable: true });
+    Object.defineProperty(store, storeOriginal, { value: original, writable: true });
     if (store.__dirty) {
       delete store.__dirty;
       await writeStore(store);
@@ -1915,7 +1924,7 @@ async function handleRequest(req, res) {
 
   if (url.pathname === '/api/admin/storage' && req.method === 'GET') {
     if (!requireAdmin(req, res, store)) return;
-    sendJson(res, 200, repository.describe());
+    sendJson(res, 200, await repository.describe());
     return;
   }
 
@@ -3085,6 +3094,6 @@ server.listen(PORT, process.env.HOST || undefined, () => {
 });
 
 process.once('SIGTERM', () => {
-  server.close(() => { repository.close(); process.exit(0); });
+  server.close(async () => { await repository.close(); process.exit(0); });
   setTimeout(() => process.exit(1), 10000).unref();
 });

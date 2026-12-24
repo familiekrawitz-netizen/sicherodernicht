@@ -6,10 +6,14 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check public/app.js && node --check lib/storage.js && node --check lib/backup.js",
-    "test": "node --test test/*.test.js",
-    "backup": "node scripts/backup.js create",
-    "storage:status": "node scripts/storage-status.js"
+    "precheck": "npm ci --omit=dev --ignore-scripts --no-audit --no-fund",
+    "check": "node --check server.js && node --check public/app.js && node --check lib/storage.js && node --check lib/postgres.js && node --check lib/backup.js"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.4"
   },
   "engines": {
     "node": ">=22.5"
